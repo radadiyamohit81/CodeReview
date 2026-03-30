@@ -1,0 +1,30 @@
+{
+  "name": "autoreview",
+  "version": "1.0.0",
+  "description": "Local git-based PR code reviewer — checkout, diff, analyze, report",
+  "main": "src/cli.js",
+  "bin": {
+    "autoreview": "./src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "ui": "node src/server.js",
+    "review": "node src/cli.js",
+    "test": "node tests/run-tests.js"
+  },
+  "keywords": [
+    "code-review",
+    "git",
+    "bitbucket",
+    "linter",
+    "pr-review"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "chalk": "^4.1.2",
+    "commander": "^11.1.0",
+    "cors": "^2.8.6",
+    "express": "^5.2.1"
+  }
+}

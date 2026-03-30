@@ -1,0 +1,33 @@
+{
+  "reposDirectory": "~/Desktop/Repository",
+  "defaultBaseBranch": "auto",
+  "severity": "warning",
+  "maxIssuesPerFile": 15,
+  "maxTotalIssues": 100,
+  "ignorePatterns": [
+    "*.min.js",
+    "*.min.css",
+    "*.map",
+    "*.snap",
+    "*.png",
+    "*.jpg",
+    "*.gif",
+    "*.svg",
+    "*.ico",
+    "*.woff",
+    "*.woff2",
+    "*.ttf",
+    "*.eot",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "dist/**",
+    "build/**",
+    "node_modules/**",
+    ".git/**",
+    "coverage/**",
+    "__snapshots__/**"
+  ],
+  "enabledRulesets": ["code-quality", "security", "best-practices"],
+  "customRules": []
+}

@@ -1,0 +1,8 @@
+diff --git a/test.js b/test.js
+index 123..456 100644
+--- a/test.js
++++ b/test.js
+@@ -1 +1,2 @@
+-console.log('old');
++console.log('new');
++var bad = true;
