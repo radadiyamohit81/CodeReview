@@ -36,6 +36,9 @@ const categories = [
   'modularity',
   'readability',
   'imports',
+  'either-combinators',
+  'redis-caching',
+  'telemetry',
 ];
 
 // ─────────────────────────────────────────────────
@@ -366,6 +369,58 @@ const codeStructureRules = [
         });
       }
       return findings;
+    }
+  },
+
+  {
+    id: 'vayu-prefer-where-for-local-bindings',
+    name: 'Prefer where clause for pure local bindings in do-blocks',
+    severity: 'info',
+    description: 'Multiple consecutive `let` bindings of pure values inside a do-block should be lifted to a `where` clause. This keeps the do-block focused on monadic actions and groups related helpers together.',
+    category: 'code-structure',
+    appliesTo: ['haskell'],
+    check(file, additions) {
+      const findings = [];
+      let consecutiveLets = 0;
+      let firstLetLine = null;
+
+      for (let i = 0; i < additions.length; i++) {
+        const line = additions[i];
+        const trimmed = line.content.trim();
+
+        // Skip comments
+        if (trimmed.startsWith('--') || trimmed.startsWith('{-')) {
+          consecutiveLets = 0;
+          firstLetLine = null;
+          continue;
+        }
+
+        // Pure let binding in do-block: "  let x = ..." (not monadic, no <- on the line)
+        if (/^\s+let\s+\w+.*=/.test(line.content) && !/<-/.test(line.content)) {
+          consecutiveLets++;
+          if (!firstLetLine) firstLetLine = line;
+        } else if (trimmed === '' || /^\s+\w+\s*<-/.test(line.content) || /^\s+pure\b/.test(line.content) || /^\s+return\b/.test(line.content)) {
+          // Reset on monadic action, empty line, or block end
+          consecutiveLets = 0;
+          firstLetLine = null;
+        } else {
+          consecutiveLets = 0;
+          firstLetLine = null;
+        }
+
+        if (consecutiveLets >= 3 && firstLetLine) {
+          findings.push({
+            line: firstLetLine.lineNumber,
+            content: firstLetLine.content,
+            message: `**[Code Style]** ${consecutiveLets} consecutive pure \`let\` bindings in a do-block. Move them to a \`where\` clause to keep the do-block focused on monadic actions.`,
+            suggestion: 'Refactor:\n```haskell\nfoo = do\n  let a = expr1\n  let b = expr2\n  let c = expr3\n  doSomething a b c\n```\n→\n```haskell\nfoo = do\n  doSomething a b c\n  where\n    a = expr1\n    b = expr2\n    c = expr3\n```',
+            severity: 'info'
+          });
+          consecutiveLets = 0;
+          firstLetLine = null;
+        }
+      }
+      return findings.slice(0, 4);
     }
   },
 
@@ -1027,6 +1082,245 @@ const importRules = [
 ];
 
 // ─────────────────────────────────────────────────
+// EITHER / MONAD COMBINATOR RULES
+// (patterns observed in BZ-1655, BZ-1946)
+// ─────────────────────────────────────────────────
+
+const eitherCombinatorRules = [
+  {
+    id: 'vayu-use-throwOnLeft400',
+    name: 'Use throwOnLeft400 combinator instead of inline either',
+    severity: 'warning',
+    description: 'Inline `>>= either (Logger.logAndThrow400 tag) return` pattern should use `throwOnLeft400` from Vayu.Utils.Either.',
+    category: 'code-structure',
+    appliesTo: ['haskell'],
+    check(file, additions) {
+      const findings = [];
+      for (const line of additions) {
+        if (/>>= either.*logAndThrow400.*return/.test(line.content) ||
+            />>= \\x -> either.*logAndThrow.*x/.test(line.content)) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🟡 **[Combinator]** Inline `either (Logger.logAndThrow400 tag) return` pattern detected. Use `throwOnLeft400` from `Vayu.Utils.Either` instead.',
+            suggestion: 'Import `Vayu.Utils.Either (throwOnLeft400)` and replace with:\n```haskell\nresult <- someAction >>= throwOnLeft400 tag\n```',
+            severity: 'warning'
+          });
+        }
+      }
+      return findings;
+    }
+  },
+
+  {
+    id: 'vayu-use-throwOnLeftErr400',
+    name: 'Use throwOnLeftErr400 combinator for error-carrying Either',
+    severity: 'warning',
+    description: 'Inline `>>= either (const $ ...) return` pattern should use `throwOnLeftErr400` from Vayu.Utils.Either.',
+    category: 'code-structure',
+    appliesTo: ['haskell'],
+    check(file, additions) {
+      const findings = [];
+      for (const line of additions) {
+        if (/>>= either \(const \$/.test(line.content) && /return/.test(line.content)) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🟡 **[Combinator]** Inline `either (const $ err) return` pattern detected. Use `throwOnLeftErr400` from `Vayu.Utils.Either` instead.',
+            suggestion: 'Import `Vayu.Utils.Either (throwOnLeftErr400)` and replace:\n```haskell\nresult <- someAction >>= throwOnLeftErr400 tag\n```',
+            severity: 'warning'
+          });
+        }
+      }
+      return findings;
+    }
+  },
+
+  {
+    id: 'vayu-extract-config-lens-access',
+    name: 'Extract repeated config lens access to a top-level function',
+    severity: 'info',
+    description: 'Repeated `FlowMonad.getConfig >>= (\\config -> return $ config ^. Accessor.someField)` should be extracted to a helper in FlowMonad (pattern from BZ-1946).',
+    category: 'modularity',
+    appliesTo: ['haskell'],
+    check(file, additions) {
+      const findings = [];
+      let count = 0;
+      let firstLine = null;
+      for (const line of additions) {
+        if (/FlowMonad\.getConfig\s*>>=\s*\\.*Accessor\./.test(line.content) ||
+            /FlowMonad\.getConfig\s*>>=\s*\(\\.*return\s*\$.*\^\.\s*Accessor\./.test(line.content)) {
+          count++;
+          if (!firstLine) firstLine = line;
+        }
+      }
+      if (count >= 2 && firstLine) {
+        findings.push({
+          line: firstLine.lineNumber,
+          content: firstLine.content,
+          message: `🔵 **[DRY]** Config accessor repeated ${count} times. Extract to a named \`FlowMonad.get<FieldName>\` helper (e.g. \`getTrackerEventTtl = FlowMonad.getConfig <&> (^. Accessor.field)\`).`,
+          suggestion: 'Add a one-liner to FlowMonad.hs:\n```haskell\ngetMyConfigField :: Flow SomeType\ngetMyConfigField = getConfig <&> (^. Accessor.myConfigField)\n```',
+          severity: 'info'
+        });
+      }
+      return findings;
+    }
+  },
+];
+
+// ─────────────────────────────────────────────────
+// REDIS / CACHING RULES
+// (patterns observed in BZ-1332, BZ-1420)
+// ─────────────────────────────────────────────────
+
+const redisCachingRules = [
+  {
+    id: 'vayu-cache-key-function',
+    name: 'Redis cache keys must be constructed by a dedicated function',
+    severity: 'warning',
+    description: 'Raw string concatenation for cache keys is error-prone. Use a dedicated `*CacheKey :: ... -> Text` function.',
+    category: 'code-structure',
+    appliesTo: ['haskell'],
+    check(file, additions) {
+      const findings = [];
+      for (const line of additions) {
+        // Raw key construction inline: "prefix" <> someVar <> ":" <> otherVar in Redis calls
+        if (/(getKeyRedis|setExRedis|setKeyRedis|hGetRedis|hSetRedis)/.test(line.content) &&
+            /<>/.test(line.content) &&
+            /["']/.test(line.content)) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🟡 **[Caching]** Inline cache key construction detected. Extract to a dedicated `*CacheKey :: ... -> Text` function for consistency.',
+            suggestion: 'Create:\n```haskell\nmyCacheKey :: Text -> Text -> Text\nmyCacheKey a b = "prefix:" <> a <> ":" <> b\n```\nThen use `myCacheKey a b` in Redis calls.',
+            severity: 'warning'
+          });
+        }
+      }
+      return findings;
+    }
+  },
+
+  {
+    id: 'vayu-hardcoded-ttl',
+    name: 'Hardcoded TTL values should use named constants',
+    severity: 'info',
+    description: 'Magic TTL numbers (seconds) in Redis calls should be named constants or config-driven values.',
+    category: 'types-and-constants',
+    appliesTo: ['haskell'],
+    check(file, additions) {
+      const findings = [];
+      for (const line of additions) {
+        // setExRedis with a raw number literal as TTL
+        if (/setExRedis\s+\w+\s+\w+\s+\d{2,}/.test(line.content) ||
+            /setExRedis\s+.*\s+(\d{2,})\s*$/.test(line.content)) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🔵 **[Constants]** Hardcoded TTL value in Redis `setExRedis`. Name it as a constant (e.g. `cacheTtlSeconds = 120`).',
+            suggestion: 'Replace magic number with named constant:\n```haskell\ncacheTtlSeconds :: Int\ncacheTtlSeconds = 120  -- 2 minutes\nvoid $ setExRedis key value cacheTtlSeconds\n```',
+            severity: 'info'
+          });
+        }
+      }
+      return findings;
+    }
+  },
+
+  {
+    id: 'vayu-feature-flag-default',
+    name: 'Feature flags accessed via fromMaybe should have documented defaults',
+    severity: 'info',
+    description: 'fromMaybe False/True on shopConfig flags must reflect the intended safe default. Review before shipping.',
+    category: 'code-structure',
+    appliesTo: ['haskell'],
+    check(file, additions) {
+      const findings = [];
+      for (const line of additions) {
+        // fromMaybe True or fromMaybe False accessing shopConfig field
+        if (/fromMaybe\s+(True|False)\s+\$\s*shopConfig/.test(line.content) ||
+            /fromMaybe\s+(True|False)\s+\(\s*shopConfig/.test(line.content) ||
+            /fromMaybe\s+(True|False)\s+\(mShopConfig/.test(line.content)) {
+          const defaultVal = line.content.match(/fromMaybe\s+(True|False)/)?.[1];
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: `🔵 **[Feature Flags]** ShopConfig flag defaulting to \`${defaultVal}\`. Verify this is the safe conservative default. Prefer \`False\` for opt-in features, \`True\` for opt-out.`,
+            suggestion: 'Add a comment explaining the default, e.g.:\n```haskell\n-- Default True: feature enabled for all shops unless explicitly disabled\nfromMaybe True $ shopConfig ??. GenAccessor.enableFeature\n```',
+            severity: 'info'
+          });
+        }
+      }
+      return findings;
+    }
+  },
+];
+
+// ─────────────────────────────────────────────────
+// TELEMETRY / OBSERVABILITY RULES
+// (patterns observed in BZ-1976)
+// ─────────────────────────────────────────────────
+
+const telemetryRules = [
+  {
+    id: 'vayu-otel-explicit-fields',
+    name: 'OpenTelemetry attributes must use explicit field mapping',
+    severity: 'warning',
+    description: 'Avoid passing raw Aeson.Value to OTel attributes via generic recursive traversal. Prefer explicit field list (pattern from BZ-1976).',
+    category: 'logging',
+    appliesTo: ['haskell'],
+    check(file, additions) {
+      const findings = [];
+      // Flag old toOtelAttributes receiving Aeson.Value
+      if (!file.path.includes('Telemetry') && !file.path.includes('Bridge')) return [];
+      for (const line of additions) {
+        if (/toOtelAttributes\s+\$\s*(event\s*\^\.\s*.*value|logValue|payload)/.test(line.content)) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🟡 **[Telemetry]** Passing raw `Aeson.Value` to `toOtelAttributes`. Use explicit field mapping for OTel attributes (per BZ-1976 refactor).',
+            suggestion: 'Use the `toOtelAttributes event` version that maps named fields explicitly:\n```haskell\n, _attributes = toOtelAttributes event\n```\nwhere `toOtelAttributes` constructs `[KeyValue]` from named lenses.',
+            severity: 'warning'
+          });
+        }
+      }
+      return findings;
+    }
+  },
+
+  {
+    id: 'vayu-prefer-fmap-over-do-return',
+    name: 'Prefer <$> / <&> over do { x <- action; pure x }',
+    severity: 'info',
+    description: 'Simple do-notation that immediately returns a pure transform should use functor style (BZ-1976 refactor pattern).',
+    category: 'haskell-style',
+    appliesTo: ['haskell'],
+    check(file, additions) {
+      const findings = [];
+      // Pattern: do\n  x <- action\n  pure (f x)  — can be: f <$> action
+      for (let i = 0; i < additions.length - 2; i++) {
+        const a = additions[i];
+        const b = additions[i + 1];
+        const c = additions[i + 2];
+        if (/^\s+do\s*$/.test(a.content) &&
+            /^\s+\w+\s*<-/.test(b.content) &&
+            /^\s+pure\s/.test(c.content)) {
+          findings.push({
+            line: a.lineNumber,
+            content: a.content,
+            message: '🔵 **[Style]** `do { x <- action; pure (f x) }` can be written as `f <$> action` or `action <&> \\x -> f x`.',
+            suggestion: 'Replace:\n```haskell\ndo\n  x <- someAction\n  pure (transform x)\n```\nWith:\n```haskell\ntransform <$> someAction\n-- or\nsomeAction <&> \\x -> transform x\n```',
+            severity: 'info'
+          });
+          i += 2; // skip checked lines
+        }
+      }
+      return findings.slice(0, 5);
+    }
+  },
+];
+
+// ─────────────────────────────────────────────────
 // COMBINE ALL RULES
 // ─────────────────────────────────────────────────
 
@@ -1038,6 +1332,9 @@ const rules = [
   ...loggingRules,
   ...modularityRules,
   ...importRules,
+  ...eitherCombinatorRules,
+  ...redisCachingRules,
+  ...telemetryRules,
 ];
 
 /**

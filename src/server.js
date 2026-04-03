@@ -1,117 +1,196 @@
-#!/usr/bin/env node
+'use strict';
 
-/**
- * Autoreview Web Server
- *
- * Provides a web UI for managing code review queues.
- * Run: node src/server.js
- * Opens: http://localhost:3847
- */
+require('dotenv').config();
 
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
-const { loadConfig, expandHome } = require('./config');
+const { loadConfig } = require('./config');
 const { reviewBranch } = require('./reviewer');
-const { formatMarkdownReport } = require('./formatter');
+const { getVCSProvider } = require('./vcs');
 const { getRepoPath } = require('./git-ops');
 const { loadRepoRules, listRepoRules } = require('./repo-rules');
 const { listRules } = require('./rules');
 
 const app = express();
 app.use(express.json());
+app.use(express.static(path.join(__dirname, '..', 'public')));
 
-// ─── Queue State ───────────────────────────────────
+const config = loadConfig();
+
+// Queue state
 let queue = [];
 let nextId = 1;
 let isProcessing = false;
 let currentJobId = null;
+const sseClients = new Map();   // jobId -> Set<res>
+const cancelTokens = new Map(); // jobId -> { cancelled: boolean }
 
-// Job statuses: queued, running, paused, completed, stopped, error
-// ───────────────────────────────────────────────────
+// --------------- SSE helpers ---------------
 
-const config = loadConfig();
+function sseEmit(jobId, event, data) {
+  const clients = sseClients.get(jobId);
+  if (!clients || !clients.size) return;
+  const msg = 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n';
+  for (const c of clients) {
+    try { c.write(msg); } catch (_) { /* client gone */ }
+  }
+}
 
-/**
- * Get list of repositories from the repos directory
- */
+function emitProgress(job) {
+  sseEmit(job.id, 'progress', {
+    id: job.id,
+    status: job.status,
+    step: job.step,
+    totalSteps: job.totalSteps,
+    progress: job.progress,
+    percentage: job.percentage
+  });
+}
+
+function emitDone(job) {
+  sseEmit(job.id, 'complete', { id: job.id, status: job.status });
+}
+
+function emitError(job) {
+  sseEmit(job.id, 'error', { id: job.id, error: job.error });
+}
+
+// --------------- Repo list ---------------
+
 function getRepoList() {
-  const reposDir = config.reposDirectory;
-  if (!fs.existsSync(reposDir)) return [];
+  var dir = config.reposDirectory;
+  if (!fs.existsSync(dir)) return [];
 
-  return fs.readdirSync(reposDir, { withFileTypes: true })
-    .filter(d => d.isDirectory() && !d.name.startsWith('.'))
-    .filter(d => fs.existsSync(path.join(reposDir, d.name, '.git')))
-    .map(d => {
-      const repoRules = loadRepoRules(d.name);
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter(function (d) {
+      return d.isDirectory() && !d.name.startsWith('.') &&
+             fs.existsSync(path.join(dir, d.name, '.git'));
+    })
+    .map(function (d) {
+      var rules = loadRepoRules(d.name);
       return {
         name: d.name,
-        hasCustomRules: !!repoRules,
-        ruleCount: repoRules ? repoRules.rules.length : 0,
-        description: repoRules ? repoRules.description : 'Generic rules'
+        hasCustomRules: !!rules,
+        ruleCount: rules ? rules.rules.length : 0,
+        description: rules ? rules.description : 'Generic rules'
       };
     })
-    .sort((a, b) => {
-      // Custom rules repos first
-      if (a.hasCustomRules !== b.hasCustomRules) return b.hasCustomRules - a.hasCustomRules;
-      return a.name.localeCompare(b.name);
+    .sort(function (a, b) {
+      return (b.hasCustomRules - a.hasCustomRules) || a.name.localeCompare(b.name);
     });
 }
 
-// ─── API Routes ────────────────────────────────────
+// --------------- API routes ---------------
 
-// List available repositories
-app.get('/api/repos', (req, res) => {
+app.get('/api/repos', function (req, res) {
   res.json(getRepoList());
 });
 
-// List rules for a repo
-app.get('/api/rules/:repo', (req, res) => {
-  const repoRules = loadRepoRules(req.params.repo);
-  const rules = listRules(repoRules);
+app.get('/api/rules/:repo', function (req, res) {
+  var rules = loadRepoRules(req.params.repo);
   res.json({
     repo: req.params.repo,
-    hasCustomRules: !!repoRules,
-    description: repoRules ? repoRules.description : 'Generic rules',
-    rules
+    hasCustomRules: !!rules,
+    description: rules ? rules.description : 'Generic',
+    rules: listRules(rules)
   });
 });
 
-// Get queue state
-app.get('/api/queue', (req, res) => {
+app.get('/api/config', function (req, res) {
   res.json({
-    queue: queue.map(j => ({
-      ...j,
-      results: undefined, // Don't send full results in queue list
-      markdownReport: undefined,
-      stats: j.results ? j.results.stats : null
-    })),
-    isProcessing,
-    currentJobId
+    aiProvider: config.ai && config.ai.provider,
+    vcsProvider: config.vcs && config.vcs.provider,
+    reposDirectory: config.reposDirectory
   });
+});
+
+// List available AI providers (with their models)
+app.get('/api/providers', function (req, res) {
+  var providers = config.ai && config.ai.providers ? config.ai.providers : {};
+  var list = Object.keys(providers).map(function (key) {
+    var p = providers[key];
+    return {
+      id: key,
+      description: p.description || key,
+      models: p.models || [],
+      currentModel: p.model || null
+    };
+  });
+  res.json({ providers: list, current: config.ai && config.ai.provider });
+});
+
+// Switch AI provider and/or model at runtime
+app.patch('/api/config', function (req, res) {
+  var newProvider = req.body && req.body.aiProvider;
+  var newModel    = req.body && req.body.aiModel;
+
+  if (!newProvider && !newModel) {
+    return res.status(400).json({ error: 'aiProvider or aiModel is required' });
+  }
+
+  var available = config.ai && config.ai.providers ? Object.keys(config.ai.providers) : [];
+
+  if (newProvider) {
+    if (!available.includes(newProvider)) {
+      return res.status(400).json({ error: 'Unknown provider: ' + newProvider + '. Available: ' + available.join(', ') });
+    }
+    config.ai.provider = newProvider;
+  }
+
+  var activeProvider = config.ai.provider;
+  if (newModel) {
+    config.ai.providers[activeProvider].model = newModel;
+  }
+
+  res.json({
+    aiProvider: config.ai.provider,
+    aiModel: config.ai.providers[activeProvider].model,
+    message: 'Config updated'
+  });
+});
+
+// Queue list — lightweight, no full results
+app.get('/api/queue', function (req, res) {
+  var list = queue.map(function (j) {
+    return {
+      id: j.id, repo: j.repo, branch: j.branch, base: j.base,
+      status: j.status, priority: j.priority,
+      createdAt: j.createdAt, startedAt: j.startedAt, completedAt: j.completedAt,
+      error: j.error, progress: j.progress,
+      step: j.step, totalSteps: j.totalSteps, percentage: j.percentage,
+      results: j.results ? {
+        aiProvider: j.results.aiProvider,
+        stats: j.results.stats,
+        aiComments: j.results.aiComments
+      } : null
+    };
+  });
+  res.json({ queue: list, isProcessing: isProcessing, currentJobId: currentJobId });
 });
 
 // Add to queue
-app.post('/api/queue', (req, res) => {
-  const { repo, branch, base } = req.body;
+app.post('/api/queue', function (req, res) {
+  var repo = req.body.repo;
+  var branch = req.body.branch;
+  var base = req.body.base;
 
   if (!repo || !branch) {
     return res.status(400).json({ error: 'repo and branch are required' });
   }
 
-  // Check if already in queue
-  const existing = queue.find(j =>
-    j.repo === repo && j.branch === branch &&
-    !['completed', 'stopped', 'error'].includes(j.status)
-  );
+  var existing = queue.find(function (j) {
+    return j.repo === repo && j.branch === branch &&
+           j.status !== 'completed' && j.status !== 'stopped' && j.status !== 'error';
+  });
   if (existing) {
-    return res.status(409).json({ error: 'This branch is already in the queue', job: existing });
+    return res.status(409).json({ error: 'Already in queue', job: existing });
   }
 
-  const job = {
+  var job = {
     id: nextId++,
-    repo,
-    branch,
+    repo: repo,
+    branch: branch,
     base: base || 'auto',
     status: 'queued',
     priority: 0,
@@ -120,239 +199,322 @@ app.post('/api/queue', (req, res) => {
     completedAt: null,
     results: null,
     error: null,
-    progress: '',
+    progress: 'Waiting in queue...',
+    step: 0,
+    totalSteps: 6,
     percentage: 0
   };
 
   queue.push(job);
   res.status(201).json(job);
-
-  // Trigger processing asynchronously so HTTP response flushes immediately
-  setTimeout(() => processQueue(), 10);
+  setTimeout(processQueue, 10);
 });
 
-// Get job results
-app.get('/api/queue/:id', (req, res) => {
-  const job = queue.find(j => j.id === parseInt(req.params.id));
+// Get single job with full results
+app.get('/api/queue/:id', function (req, res) {
+  var job = queue.find(function (j) { return j.id === parseInt(req.params.id); });
   if (!job) return res.status(404).json({ error: 'Job not found' });
-
   res.json(job);
 });
 
-// Push specific AI comments to Bitbucket for a completed job
-app.post('/api/queue/:id/push', async (req, res) => {
-  const job = queue.find(j => j.id === parseInt(req.params.id));
+// SSE progress stream
+app.get('/api/queue/:id/progress', function (req, res) {
+  var jobId = parseInt(req.params.id);
+  var job = queue.find(function (j) { return j.id === jobId; });
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+
+  // Send current state right away
+  if (job) {
+    var state = JSON.stringify({
+      id: job.id, status: job.status, step: job.step,
+      totalSteps: job.totalSteps, progress: job.progress, percentage: job.percentage
+    });
+    res.write('event: progress\ndata: ' + state + '\n\n');
+
+    if (job.status === 'completed') {
+      res.write('event: complete\ndata: ' + JSON.stringify({ id: job.id, status: job.status }) + '\n\n');
+    }
+  }
+
+  // Register client
+  if (!sseClients.has(jobId)) sseClients.set(jobId, new Set());
+  sseClients.get(jobId).add(res);
+
+  // Heartbeat every 20s
+  var heartbeat = setInterval(function () {
+    try { res.write(': ping\n\n'); } catch (_) { clearInterval(heartbeat); }
+  }, 20000);
+
+  req.on('close', function () {
+    clearInterval(heartbeat);
+    var set = sseClients.get(jobId);
+    if (set) {
+      set.delete(res);
+      if (set.size === 0) sseClients.delete(jobId);
+    }
+  });
+});
+
+// Push AI comments to VCS
+app.post('/api/queue/:id/push', async function (req, res) {
+  var job = queue.find(function (j) { return j.id === parseInt(req.params.id); });
   if (!job) return res.status(404).json({ error: 'Job not found' });
-  if (!job.results || !job.results.aiComments) return res.status(400).json({ error: 'No AI comments available' });
+  if (!job.results || !job.results.aiComments) {
+    return res.status(400).json({ error: 'No AI comments available' });
+  }
 
-  const { commentIds } = req.body;
-  if (!Array.isArray(commentIds)) return res.status(400).json({ error: 'commentIds array is required' });
-
-  const { getBitbucketRepoInfo, getPullRequestForBranch, postInlineComment, postSummaryComment } = require('./bitbucket');
-  const repoPath = getRepoPath(config.reposDirectory, job.repo);
+  var commentIds = req.body.commentIds;
+  if (!Array.isArray(commentIds)) {
+    return res.status(400).json({ error: 'commentIds array required' });
+  }
 
   try {
-    const bbInfo = getBitbucketRepoInfo(repoPath);
-    if (!bbInfo) return res.status(500).json({ error: 'Could not determine Bitbucket workspace/repo from remote origin.' });
+    var repoPath = getRepoPath(config.reposDirectory, job.repo);
+    var vcs = getVCSProvider(config, repoPath);
+    var info = vcs.provider.detectRepoInfo(repoPath, vcs.config);
+    if (!info) {
+      return res.status(500).json({ error: 'Cannot detect VCS repo info from git remote' });
+    }
 
-    const prId = await getPullRequestForBranch(bbInfo.workspace, bbInfo.repoSlug, job.branch);
-    if (!prId) return res.status(404).json({ error: `No open PR found for branch '${job.branch}'.` });
+    var prId = await vcs.provider.getPRForBranch(info.owner, info.repo, job.branch, vcs.config);
+    if (!prId) {
+      return res.status(404).json({ error: 'No open PR/MR found for branch ' + job.branch });
+    }
 
-    let pushedCount = 0;
-    const errors = [];
+    var toPush = job.results.aiComments.filter(function (c) {
+      return commentIds.indexOf(c.id) !== -1 && !c.pushed;
+    });
 
-    // Filter to only the requested comments that haven't been pushed
-    const toPush = job.results.aiComments.filter(c => commentIds.includes(c.id) && !c.pushed);
+    var pushedCount = 0;
+    var errors = [];
 
-    for (const comment of toPush) {
+    for (var i = 0; i < toPush.length; i++) {
+      var comment = toPush[i];
       try {
-        await postInlineComment(bbInfo.workspace, bbInfo.repoSlug, prId, comment);
+        await vcs.provider.postInlineComment(info.owner, info.repo, prId, comment, vcs.config);
         comment.pushed = true;
         pushedCount++;
-      } catch (e) {
-        // Fallback to PR-level summary comment
+      } catch (inlineErr) {
+        // Fallback: post as general PR comment
         try {
-          const lineRef = comment.line ? ` near line **${comment.line}**` : '';
-          const fallbackText = `🤖 **AI Review finding in \`${comment.filePath}\`${lineRef}:**\n\n${comment.content}\n\n*(Note: This was posted as a general comment because Bitbucket could not anchor it to the specific diff line).*`;
-          await postSummaryComment(bbInfo.workspace, bbInfo.repoSlug, prId, fallbackText);
+          var lineRef = comment.line ? ' near line ' + comment.line : '';
+          var fallback = 'Autoreview finding in ' + comment.filePath + lineRef +
+                         ':\n' + comment.content;
+          await vcs.provider.postSummaryComment(info.owner, info.repo, prId, fallback, vcs.config);
           comment.pushed = true;
           pushedCount++;
-        } catch (fallbackError) {
-          errors.push(`Failed to post comment for ${comment.filePath}:${comment.line} - ${fallbackError.message}`);
+        } catch (fbErr) {
+          errors.push(comment.filePath + ':' + (comment.line || 0) + ' - ' + fbErr.message);
         }
       }
     }
 
-    res.json({ success: true, pushedCount, errors, aiComments: job.results.aiComments });
+    res.json({
+      success: true,
+      pushedCount: pushedCount,
+      errors: errors,
+      aiComments: job.results.aiComments,
+      vcsProvider: vcs.name
+    });
   } catch (err) {
-    res.status(500).json({ error: `Bitbucket Error: ${err.message}` });
+    res.status(500).json({ error: err.message });
   }
 });
 
-// Start/Resume a job (increase priority)
-app.post('/api/queue/:id/start', (req, res) => {
-  const job = queue.find(j => j.id === parseInt(req.params.id));
+// Start / resume / retry
+app.post('/api/queue/:id/start', function (req, res) {
+  var job = queue.find(function (j) { return j.id === parseInt(req.params.id); });
   if (!job) return res.status(404).json({ error: 'Job not found' });
+  if (job.status === 'running') return res.json({ message: 'Already running', job: job });
 
-  if (job.status === 'paused') {
-    job.status = 'queued';
-    job.priority = Math.max(...queue.map(j => j.priority)) + 1;
-  } else if (job.status === 'queued') {
-    job.priority = Math.max(...queue.map(j => j.priority)) + 1;
-  }
+  var tok = cancelTokens.get(job.id);
+  if (tok) tok.cancelled = true;
+  cancelTokens.delete(job.id);
 
-  res.json(job);
-  processQueue();
+  job.status = 'queued';
+  job.priority = 10;
+  job.error = null;
+  job.progress = 'Re-queued...';
+  job.step = 0;
+  job.percentage = 0;
+  job.results = null;
+  job.startedAt = null;
+  job.completedAt = null;
+  emitProgress(job);
+
+  res.json({ message: 'Re-queued', job: job });
+  setTimeout(processQueue, 10);
 });
 
-// Pause a job
-app.post('/api/queue/:id/pause', (req, res) => {
-  const job = queue.find(j => j.id === parseInt(req.params.id));
+// Pause
+app.post('/api/queue/:id/pause', function (req, res) {
+  var job = queue.find(function (j) { return j.id === parseInt(req.params.id); });
   if (!job) return res.status(404).json({ error: 'Job not found' });
 
-  if (job.status === 'queued') {
+  var tok = cancelTokens.get(job.id);
+  if (tok) tok.cancelled = true;
+
+  if (job.status !== 'paused') {
     job.status = 'paused';
-    job.priority = -1;
-  } else if (job.status === 'running' && job.id === currentJobId) {
-    // Can't pause mid-run, but mark for skip
-    job.status = 'paused';
-    job.priority = -1;
+    job.progress = 'Paused';
+    emitProgress(job);
   }
-
-  res.json(job);
+  res.json({ message: 'Paused', job: job });
 });
 
-// Stop a job
-app.post('/api/queue/:id/stop', (req, res) => {
-  const job = queue.find(j => j.id === parseInt(req.params.id));
+// Stop
+app.post('/api/queue/:id/stop', function (req, res) {
+  var job = queue.find(function (j) { return j.id === parseInt(req.params.id); });
   if (!job) return res.status(404).json({ error: 'Job not found' });
+
+  var tok = cancelTokens.get(job.id);
+  if (tok) tok.cancelled = true;
 
   job.status = 'stopped';
+  job.progress = 'Stopped';
   job.completedAt = new Date().toISOString();
-
-  res.json(job);
-  processQueue();
+  emitProgress(job);
+  emitDone(job);
+  res.json({ message: 'Stopped', job: job });
 });
 
-// Remove a job from queue
-app.delete('/api/queue/:id', (req, res) => {
-  const idx = queue.findIndex(j => j.id === parseInt(req.params.id));
+// Delete
+app.delete('/api/queue/:id', function (req, res) {
+  var idx = queue.findIndex(function (j) { return j.id === parseInt(req.params.id); });
   if (idx === -1) return res.status(404).json({ error: 'Job not found' });
 
+  var tok = cancelTokens.get(queue[idx].id);
+  if (tok) tok.cancelled = true;
   queue.splice(idx, 1);
-  res.json({ success: true });
+  res.json({ message: 'Removed' });
 });
 
-// Clear completed/stopped jobs
-app.post('/api/queue/clear', (req, res) => {
-  queue = queue.filter(j => !['completed', 'stopped', 'error'].includes(j.status));
-  res.json({ success: true });
+// Clear finished jobs
+app.post('/api/queue/clear', function (req, res) {
+  queue = queue.filter(function (j) {
+    var done = (j.status === 'completed' || j.status === 'stopped' || j.status === 'error');
+    if (done) {
+      var t = cancelTokens.get(j.id);
+      if (t) t.cancelled = true;
+    }
+    return !done;
+  });
+  res.json({ message: 'Cleared' });
 });
 
-// ─── Queue Processor ───────────────────────────────
+// --------------- Queue processor ---------------
 
 async function processQueue() {
   if (isProcessing) return;
 
-  // Find next job: highest priority queued job
-  const nextJob = queue
-    .filter(j => j.status === 'queued')
-    .sort((a, b) => b.priority - a.priority)[0];
-
-  if (!nextJob) return;
+  // Pick highest priority queued job
+  var next = null;
+  for (var i = 0; i < queue.length; i++) {
+    if (queue[i].status === 'queued') {
+      if (!next || queue[i].priority > next.priority) {
+        next = queue[i];
+      }
+    }
+  }
+  if (!next) return;
 
   isProcessing = true;
-  currentJobId = nextJob.id;
-  nextJob.status = 'running';
-  nextJob.startedAt = new Date().toISOString();
-  nextJob.progress = 'Starting review...';
+  currentJobId = next.id;
+
+  var token = { cancelled: false };
+  cancelTokens.set(next.id, token);
+
+  next.status = 'running';
+  next.startedAt = new Date().toISOString();
+  next.progress = 'Starting review...';
+  next.step = 0;
+  next.percentage = 0;
+  emitProgress(next);
 
   try {
-    const repoPath = getRepoPath(config.reposDirectory, nextJob.repo);
-    const jobConfig = { ...config };
+    var repoPath = getRepoPath(config.reposDirectory, next.repo);
 
-    // Capture console output
-    const originalLog = console.log;
-    const originalWarn = console.warn;
-    const logs = [];
-
-    console.log = (...args) => {
-      const msg = args.join(' ');
-      logs.push(msg);
-      // We no longer blindly overwrite progress if there's no percentage provided,
-      // but we do update it to keep the terminal sync alive.
-      nextJob.progress = msg.replace(/^\s+/, '');
-      originalLog(...args);
-    };
-    console.warn = (...args) => {
-      const msg = args.join(' ');
-      logs.push(msg);
-      originalWarn(...args);
-    };
-
-    const result = await reviewBranch({
-      repoPath,
-      repoName: nextJob.repo,
-      branch: nextJob.branch,
-      baseBranch: nextJob.base,
-      config: jobConfig,
-      onProgress: (msg, percent) => {
-        nextJob.progress = msg;
-        if (percent !== undefined) nextJob.percentage = percent;
+    var results = await reviewBranch({
+      repoPath: repoPath,
+      repoName: next.repo,
+      branch: next.branch,
+      baseBranch: next.base,
+      config: config,
+      onProgress: function (msg, step, totalSteps) {
+        if (next.status !== 'running') return;
+        next.step = step;
+        next.totalSteps = totalSteps;
+        next.progress = msg;
+        next.percentage = totalSteps > 0 ? Math.round((step / totalSteps) * 100) : 0;
+        emitProgress(next);
+      },
+      isCancelled: function () {
+        return token.cancelled || next.status === 'stopped';
       }
     });
 
-    // Restore console
-    console.log = originalLog;
-    console.warn = originalWarn;
-
-    // Check if job was stopped/paused during execution
-    if (nextJob.status === 'stopped' || nextJob.status === 'paused') {
-      // Job was cancelled during execution
+    if (token.cancelled || next.status === 'stopped') {
+      if (next.status === 'running') {
+        next.status = 'stopped';
+        next.completedAt = new Date().toISOString();
+        next.progress = 'Cancelled';
+        emitDone(next);
+      }
+    } else if (next.status === 'paused') {
+      next.progress = 'Paused';
     } else {
-      nextJob.status = 'completed';
-      nextJob.completedAt = new Date().toISOString();
-      nextJob.percentage = 100;
-      nextJob.results = result;
-      nextJob.markdownReport = '';
-      nextJob.progress = `Completed: ${(result.aiComments || []).length} AI comment(s) generated`;
+      next.status = 'completed';
+      next.completedAt = new Date().toISOString();
+      next.results = results;
+      next.percentage = 100;
+      next.step = next.totalSteps;
+      var commentCount = (results.aiComments || []).length;
+      var provider = results.aiProvider || 'n/a';
+      next.progress = 'Done - ' + commentCount + ' AI comment(s) via ' + provider;
+      emitProgress(next);
+      emitDone(next);
     }
-
   } catch (err) {
-    console.log = console.log; // restore in case of error
-    nextJob.status = 'error';
-    nextJob.completedAt = new Date().toISOString();
-    nextJob.error = err.message;
-    nextJob.progress = `Error: ${err.message}`;
+    if (err.cancelled || token.cancelled) {
+      if (next.status === 'running') {
+        next.status = 'stopped';
+        next.completedAt = new Date().toISOString();
+        next.progress = 'Cancelled';
+        emitDone(next);
+      }
+    } else {
+      next.status = 'error';
+      next.completedAt = new Date().toISOString();
+      next.error = err.message;
+      next.progress = 'Error: ' + err.message;
+      emitProgress(next);
+      emitError(next);
+      console.error('[Queue] Job ' + next.id + ' failed:', err.message);
+    }
+  } finally {
+    cancelTokens.delete(next.id);
+    isProcessing = false;
+    currentJobId = null;
+    setTimeout(processQueue, 100);
   }
-
-  isProcessing = false;
-  currentJobId = null;
-
-  // Process next in queue
-  setTimeout(() => processQueue(), 100);
 }
 
-// ─── Serve Frontend ────────────────────────────────
+// --------------- Start server ---------------
 
-app.use(express.static(path.join(__dirname, '..', 'public')));
+var PORT = process.env.PORT || config.port || 3847;
 
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
-});
-
-// ─── Start Server ──────────────────────────────────
-
-const PORT = process.env.PORT || 3847;
-
-app.listen(PORT, () => {
+app.listen(PORT, function () {
+  var ai = (config.ai && config.ai.provider) || 'copilot';
+  var vcs = (config.vcs && config.vcs.provider) || 'auto';
   console.log('');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log('  🔍 AUTOREVIEW — Code Review Dashboard');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log(`  🌐 Open: http://localhost:${PORT}`);
-  console.log(`  📂 Repos: ${config.reposDirectory}`);
-  console.log(`  📋 Repos with custom rules: ${listRepoRules().map(r => r.repoName).join(', ') || 'none'}`);
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('  AUTOREVIEW v2.0 — http://localhost:' + PORT);
+  console.log('  AI: ' + ai + '  VCS: ' + vcs);
+  console.log('  Repos: ' + config.reposDirectory);
   console.log('');
+  processQueue();
 });

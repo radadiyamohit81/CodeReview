@@ -1,0 +1,235 @@
+{
+  "_comment": "Autoreview configuration \u2014 single source of truth for all settings",
+  "reposDirectory": "~/Desktop/Repository",
+  "defaultBaseBranch": "auto",
+  "severity": "warning",
+  "maxIssuesPerFile": 15,
+  "maxTotalIssues": 100,
+  "ignorePatterns": [
+    "*.min.js",
+    "*.min.css",
+    "*.map",
+    "*.snap",
+    "*.png",
+    "*.jpg",
+    "*.gif",
+    "*.svg",
+    "*.ico",
+    "*.woff",
+    "*.woff2",
+    "*.ttf",
+    "*.eot",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "dist/**",
+    "build/**",
+    "node_modules/**",
+    ".git/**",
+    "coverage/**",
+    "__snapshots__/**"
+  ],
+  "enabledRulesets": [
+    "code-quality",
+    "security",
+    "best-practices"
+  ],
+  "ai": {
+    "_comment": "Set 'provider' to: copilot | juspay | minimax | openai",
+    "provider": "juspay",
+    "providers": {
+      "copilot": {
+        "description": "GitHub Copilot CLI \u2014 uses locally installed copilot CLI (gh auth session, no token needed)",
+        "model": "claude-sonnet-4-6",
+        "timeout": 300000,
+        "models": [
+          {
+            "id": "claude-sonnet-4-6",
+            "label": "Claude Sonnet 4.6"
+          },
+          {
+            "id": "claude-opus-4-6",
+            "label": "Claude Opus 4.6"
+          },
+          {
+            "id": "gpt-4.1",
+            "label": "GPT-4.1"
+          },
+          {
+            "id": "gpt-4.1-mini",
+            "label": "GPT-4.1 Mini"
+          },
+          {
+            "id": "o3",
+            "label": "o3"
+          },
+          {
+            "id": "o4-mini",
+            "label": "o4-mini"
+          },
+          {
+            "id": "gemini-2.5-pro",
+            "label": "Gemini 2.5 Pro"
+          },
+          {
+            "id": "gemini-2.5-flash",
+            "label": "Gemini 2.5 Flash"
+          }
+        ]
+      },
+      "juspay": {
+        "description": "Juspay Grid AI \u2014 internal LiteLLM proxy",
+        "apiUrl": "https://grid.ai.juspay.net",
+        "tokenEnvVar": "JUSPAY_API_KEY",
+        "model": "open-large",
+        "timeout": 300000,
+        "models": [
+          {
+            "id": "open-large",
+            "label": "open-large (Kimi K2.5 \u00b7 1.1T) \u2b50 Best"
+          },
+          {
+            "id": "kimi-latest",
+            "label": "kimi-latest (Kimi K2.5 \u00b7 1.1T)"
+          },
+          {
+            "id": "glm-latest",
+            "label": "glm-latest (GLM-5 \u00b7 754B)"
+          },
+          {
+            "id": "open-fast",
+            "label": "open-fast (MiniMax M2.5 \u00b7 229B) \u26a1 Fast"
+          },
+          {
+            "id": "minimaxai/minimax-m2",
+            "label": "minimax-m2 (MiniMax M2.5 \u00b7 229B)"
+          },
+          {
+            "id": "glm-flash-experimental",
+            "label": "glm-flash-experimental (GLM 4.7 Flash \u00b7 30B) \u26a1 Fastest"
+          },
+          {
+            "id": "claude-sonnet-4-6",
+            "label": "claude-sonnet-4-6"
+          },
+          {
+            "id": "claude-sonnet-4-5",
+            "label": "claude-sonnet-4-5"
+          },
+          {
+            "id": "claude-opus-4-6",
+            "label": "claude-opus-4-6"
+          },
+          {
+            "id": "claude-opus-4-5",
+            "label": "claude-opus-4-5"
+          },
+          {
+            "id": "claude-haiku-4-5-20251001",
+            "label": "claude-haiku-4-5"
+          },
+          {
+            "id": "gemini-3-pro-preview",
+            "label": "gemini-3-pro-preview"
+          },
+          {
+            "id": "gemini-3.1-pro-preview",
+            "label": "gemini-3.1-pro-preview"
+          },
+          {
+            "id": "gemini-3-flash-preview",
+            "label": "gemini-3-flash-preview"
+          }
+        ]
+      },
+      "minimax": {
+        "description": "MiniMax free open model",
+        "apiUrl": "https://api.minimax.chat/v1",
+        "tokenEnvVar": "MINIMAX_API_KEY",
+        "model": "MiniMax-Text-01",
+        "timeout": 300000,
+        "models": [
+          {
+            "id": "MiniMax-Text-01",
+            "label": "MiniMax Text 01"
+          },
+          {
+            "id": "abab6.5s-chat",
+            "label": "ABAB 6.5s Chat"
+          }
+        ]
+      },
+      "openai": {
+        "description": "OpenAI GPT-4o via API",
+        "apiUrl": "https://api.openai.com/v1",
+        "tokenEnvVar": "OPENAI_API_KEY",
+        "model": "gpt-4o",
+        "timeout": 300000,
+        "models": [
+          {
+            "id": "gpt-4o",
+            "label": "GPT-4o"
+          },
+          {
+            "id": "gpt-4o-mini",
+            "label": "GPT-4o Mini"
+          },
+          {
+            "id": "gpt-4.1",
+            "label": "GPT-4.1"
+          },
+          {
+            "id": "gpt-4.1-mini",
+            "label": "GPT-4.1 Mini"
+          },
+          {
+            "id": "o3",
+            "label": "o3"
+          },
+          {
+            "id": "o4-mini",
+            "label": "o4 Mini"
+          }
+        ]
+      }
+    }
+  },
+  "vcs": {
+    "_comment": "Set 'provider' to one of the keys in 'providers', or 'auto' to detect from git remote.",
+    "provider": "auto",
+    "providers": {
+      "bitbucket": {
+        "description": "Bitbucket Server (self-hosted Atlassian)",
+        "baseUrl": "https://bitbucket.juspay.net",
+        "tokenEnvVar": "BITBUCKET_TOKEN",
+        "type": "server"
+      },
+      "bitbucket_cloud": {
+        "description": "Bitbucket Cloud (*.atlassian.net)",
+        "baseUrl": "https://api.bitbucket.org/2.0",
+        "tokenEnvVar": "BITBUCKET_TOKEN",
+        "type": "cloud"
+      },
+      "github": {
+        "description": "GitHub.com",
+        "baseUrl": "https://api.github.com",
+        "tokenEnvVar": "GITHUB_TOKEN"
+      },
+      "github_enterprise": {
+        "description": "GitHub Enterprise Server \u2014 update baseUrl",
+        "baseUrl": "https://your-ghe.example.com/api/v3",
+        "tokenEnvVar": "GITHUB_TOKEN"
+      },
+      "gitlab": {
+        "description": "GitLab.com",
+        "baseUrl": "https://gitlab.com",
+        "tokenEnvVar": "GITLAB_TOKEN"
+      },
+      "gitlab_self": {
+        "description": "Self-hosted GitLab \u2014 update baseUrl",
+        "baseUrl": "https://your-gitlab.example.com",
+        "tokenEnvVar": "GITLAB_TOKEN"
+      }
+    }
+  }
+}

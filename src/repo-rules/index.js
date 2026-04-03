@@ -18,6 +18,7 @@ const path = require('path');
 const REPO_RULE_MAP = {
   'lighthouse': 'lighthouse',
   'vayu': 'vayu',
+  'nimble': 'nimble',
   // Add more repos:
   // 'breeze-payments': 'breeze-payments',
   // 'vtex': 'vtex',

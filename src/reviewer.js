@@ -1,145 +1,110 @@
+'use strict';
+
 const gitOps = require('./git-ops');
 const { parseDiff } = require('./diff-parser');
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
-const { generateAIReview } = require('./ai-reviewer');
+const { getAIProvider } = require('./ai');
 
 /**
- * Main review orchestrator — AI-only review.
- *
- * Takes a repo path, branch name, and config, then:
- * 1. Fetches latest from origin
- * 2. Stashes any local changes
- * 3. Checks out the review branch (synced to origin)
- * 4. Gets the diff against the base branch
- * 5. Sends the full diff to the AI for review
- * 6. Restores the original branch
- * 7. Returns the AI review comments for human approval
+ * Review a PR branch end-to-end.
+ * Steps: 0=init, 1=fetch, 2=checkout, 3=diff, 4=ai-prep, 5=ai-review, 6=done
  */
-async function reviewBranch({ repoPath, repoName, branch, baseBranch, config, onProgress = () => {} }) {
+async function reviewBranch({
+  repoPath, repoName, branch, baseBranch, config,
+  onProgress = () => {}, isCancelled = () => false
+}) {
+  const TOTAL = 6;
   let originalBranch = null;
   let didStash = false;
 
+  const step = (msg, n) => onProgress(msg, n, TOTAL);
+  const checkCancel = () => {
+    if (isCancelled()) { const e = new Error('Review cancelled'); e.cancelled = true; throw e; }
+  };
+
   try {
-    // Step 1: Remember current branch
-    onProgress('Switching to repository...', 5);
+    step('Initializing review...', 0); checkCancel();
     originalBranch = gitOps.getCurrentBranch(repoPath);
-    console.log(`  📂 Repository: ${repoPath}`);
-    console.log(`  🌿 Current branch: ${originalBranch}`);
+    console.log('  Repo: ' + repoPath);
 
-    // Step 2: Fetch latest
-    console.log('  📡 Fetching latest from origin...');
-    onProgress('Fetching latest from origin...', 10);
+    step('Fetching latest from origin...', 1); checkCancel();
     gitOps.fetchOrigin(repoPath);
-
-    // Step 3: Stash uncommitted changes
     didStash = gitOps.stashChanges(repoPath);
-    if (didStash) {
-      console.log('  📦 Stashed uncommitted changes');
-    }
+    if (didStash) console.log('  Stashed uncommitted changes');
+    checkCancel();
 
-    // Step 4: Checkout the review branch
-    console.log(`  🔀 Checking out branch: ${branch}`);
-    onProgress('Checking out branch...', 15);
+    step('Checking out branch: ' + branch + '...', 2); checkCancel();
     gitOps.checkoutBranch(repoPath, branch);
+    if (!baseBranch || baseBranch === 'auto') baseBranch = gitOps.detectBaseBranch(repoPath);
+    console.log('  Base: origin/' + baseBranch);
+    checkCancel();
 
-    // Step 5: Detect base branch
-    if (!baseBranch || baseBranch === 'auto') {
-      baseBranch = gitOps.detectBaseBranch(repoPath);
-    }
-    console.log(`  🎯 Comparing against: origin/${baseBranch}`);
-
-    // Step 6: Get diff and stats
-    console.log('  📊 Computing diff...');
-    onProgress('Computing diff...', 20);
+    step('Computing diff against origin/' + baseBranch + '...', 3); checkCancel();
     const rawDiff = gitOps.getDiff(repoPath, baseBranch);
     const changedFiles = gitOps.getChangedFiles(repoPath, baseBranch);
     const commitLog = gitOps.getCommitLog(repoPath, baseBranch);
-
-    // Step 7: Parse diff for stats
     const parsed = parseDiff(rawDiff);
-    console.log(`  📄 ${parsed.files.length} files in diff (+${parsed.totalAdditions} / -${parsed.totalDeletions})`);
+    console.log('  ' + parsed.files.length + ' files (+' + parsed.totalAdditions + '/-' + parsed.totalDeletions + ')');
 
     if (parsed.files.length === 0) {
-      console.log('  ⚠️ No changes detected in diff. Make sure the branch has commits ahead of the base.');
-      onProgress('No changes found in diff.', 100);
-      return {
-        repoName,
-        branchName: branch,
-        baseBranch,
-        timestamp: new Date().toLocaleString(),
-        stats: {
-          filesChanged: 0,
-          totalAdditions: 0,
-          totalDeletions: 0
-        },
-        aiComments: [],
-        commitLog,
-        changedFiles
-      };
+      step('No changes found — nothing to review', TOTAL);
+      return buildResult({ repoName, branch, baseBranch, changedFiles, commitLog, parsed, aiComments: [], aiProvider: 'n/a' });
     }
+    checkCancel();
 
-    // Step 8: Send to AI for review
-    console.log('  🤖 Triggering AI Reviewer...');
-    onProgress('Running AI Reviewer... (this might take 2-4 minutes)', 40);
+    step('Preparing AI review engine...', 4); checkCancel();
+    const ai = getAIProvider(config);
+    console.log('  AI provider: ' + ai.name);
+
+    step('Running AI review via ' + ai.name + ' — may take 1-3 min...', 5); checkCancel();
 
     let aiComments = [];
     try {
-      const tempDiffPath = path.join(os.tmpdir(), `diff_${Date.now()}.diff`);
-      fs.writeFileSync(tempDiffPath, rawDiff, 'utf8');
-
-      const rawAiComments = await generateAIReview(repoName, branch, tempDiffPath, []);
-
-      // Add IDs and pushed tracking
-      aiComments = rawAiComments.map(c => ({
-        id: Math.random().toString(36).substring(2, 12),
-        ...c,
+      const raw = await ai.provider.reviewCode({
+        repoName, branchName: branch, diffContent: rawDiff, providerConfig: ai.config, repoPath
+      });
+      aiComments = raw.map(c => ({
+        id: uid(),
+        filePath: c.file || 'unknown',
+        line: c.line || null,
+        severity: c.severity || 'info',
+        category: c.category || 'maintainability',
+        title: c.title || 'Review comment',
+        content: c.comment || '',
+        suggestion: c.suggestion || null,
         pushed: false
       }));
-
-      console.log(`  🧠 AI generated ${aiComments.length} review comment(s).`);
-      try { fs.unlinkSync(tempDiffPath); } catch (e) { }
+      console.log('  ' + aiComments.length + ' AI comment(s) via ' + ai.name);
     } catch (err) {
-      console.warn(`  ⚠️ AI Review Error: ${err.message}`);
+      if (err.cancelled) throw err;
+      console.warn('  AI review failed (' + ai.name + '): ' + err.message);
     }
+    checkCancel();
 
-    onProgress('Finalizing results...', 95);
-
-    return {
-      repoName,
-      branchName: branch,
-      baseBranch,
-      timestamp: new Date().toLocaleString(),
-      stats: {
-        filesChanged: changedFiles.length,
-        totalAdditions: parsed.totalAdditions,
-        totalDeletions: parsed.totalDeletions
-      },
-      aiComments,
-      commitLog,
-      changedFiles
-    };
+    step('Finalizing results...', TOTAL);
+    return buildResult({ repoName, branch, baseBranch, changedFiles, commitLog, parsed, aiComments, aiProvider: ai.name });
 
   } finally {
-    // Always restore original branch and unstash
     if (originalBranch) {
-      try {
-        console.log(`  🔙 Restoring branch: ${originalBranch}`);
-        gitOps.checkoutBranch(repoPath, originalBranch);
-      } catch (err) {
-        console.warn(`  ⚠️ Could not restore branch ${originalBranch}: ${err.message}`);
-      }
+      try { gitOps.checkoutBranch(repoPath, originalBranch); }
+      catch (e) { console.warn('  Could not restore branch: ' + e.message); }
     }
     if (didStash) {
-      try {
-        gitOps.popStash(repoPath);
-        console.log('  📦 Restored stashed changes');
-      } catch (err) {
-        console.warn('  ⚠️ Could not restore stash. Run `git stash pop` manually.');
-      }
+      try { gitOps.popStash(repoPath); }
+      catch (e) { console.warn('  Could not restore stash. Run: git stash pop'); }
     }
   }
 }
+
+function buildResult({ repoName, branch, baseBranch, changedFiles, commitLog, parsed, aiComments, aiProvider }) {
+  return {
+    repoName, branchName: branch, baseBranch,
+    timestamp: new Date().toLocaleString(),
+    aiProvider,
+    stats: { filesChanged: changedFiles.length, totalAdditions: parsed.totalAdditions, totalDeletions: parsed.totalDeletions },
+    aiComments, commitLog, changedFiles
+  };
+}
+
+function uid() { return Date.now().toString(36) + Math.random().toString(36).substring(2, 9); }
 
 module.exports = { reviewBranch };

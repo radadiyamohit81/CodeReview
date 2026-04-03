@@ -27,6 +27,10 @@ const categories = [
   'security-quality',
   'production-grade',
   'import-organization',
+  'in-repo-components',
+  'telemetry',
+  'data-formatting',
+  'session-state',
 ];
 
 // ─────────────────────────────────────────────────
@@ -1108,6 +1112,270 @@ const importOrgRules = [
 ];
 
 // ─────────────────────────────────────────────────
+// IN-REPO COMPONENT MIGRATION RULES
+// (patterns from BZ-2002, BZ-2003 migration efforts)
+// ─────────────────────────────────────────────────
+
+const inRepoComponentRules = [
+  {
+    id: 'lh-use-in-repo-button',
+    name: 'Use in-repo Button instead of @juspay/svelte-ui-components Button',
+    severity: 'warning',
+    description: 'Import Button from `$components/Button/Button.svelte` not from `@juspay/svelte-ui-components`. Migration ongoing per BZ-2002.',
+    category: 'in-repo-components',
+    appliesTo: ['svelte', 'typescript'],
+    check(file, additions) {
+      const findings = [];
+      for (const line of additions) {
+        if (/import\s*\{[^}]*\bButton\b[^}]*\}\s*from\s*['"]@juspay\/svelte-ui-components['"]/.test(line.content)) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🟡 **[In-Repo Components]** Importing `Button` from `@juspay/svelte-ui-components`. Use the in-repo component instead.',
+            suggestion: "Replace with:\n```typescript\nimport Button from '$components/Button/Button.svelte';\n```",
+            severity: 'warning'
+          });
+        }
+      }
+      return findings;
+    }
+  },
+
+  {
+    id: 'lh-use-in-repo-input',
+    name: 'Use in-repo InputField instead of @juspay/svelte-ui-components Input',
+    severity: 'warning',
+    description: 'Import InputField from `$components/InputField/InputField.svelte` not from `@juspay/svelte-ui-components`. Migration ongoing per BZ-2002.',
+    category: 'in-repo-components',
+    appliesTo: ['svelte', 'typescript'],
+    check(file, additions) {
+      const findings = [];
+      for (const line of additions) {
+        if (/import\s*\{[^}]*\bInput\b[^}]*\}\s*from\s*['"]@juspay\/svelte-ui-components['"]/.test(line.content)) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🟡 **[In-Repo Components]** Importing `Input` from `@juspay/svelte-ui-components`. Use the in-repo component instead.',
+            suggestion: "Replace with:\n```typescript\nimport InputField from '$components/InputField/InputField.svelte';\n```",
+            severity: 'warning'
+          });
+        }
+      }
+      return findings;
+    }
+  },
+
+  {
+    id: 'lh-use-in-repo-dropdown',
+    name: 'Use in-repo Dropdown instead of @juspay/svelte-ui-components Select',
+    severity: 'warning',
+    description: 'Import Dropdown from `$components/Dropdown/Dropdown.svelte` not Select from `@juspay/svelte-ui-components`. Migration ongoing per BZ-2002.',
+    category: 'in-repo-components',
+    appliesTo: ['svelte', 'typescript'],
+    check(file, additions) {
+      const findings = [];
+      for (const line of additions) {
+        if (/import\s*\{[^}]*\bSelect\b[^}]*\}\s*from\s*['"]@juspay\/svelte-ui-components['"]/.test(line.content)) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🟡 **[In-Repo Components]** Importing `Select` from `@juspay/svelte-ui-components`. Use the in-repo `Dropdown` component instead.',
+            suggestion: "Replace with:\n```typescript\nimport Dropdown from '$components/Dropdown/Dropdown.svelte';\n```\nAnd update event handlers: use `on:select` event with `mapLegacySelectPropsToDropdownProps` adapter.",
+            severity: 'warning'
+          });
+        }
+      }
+      return findings;
+    }
+  },
+
+  {
+    id: 'lh-css-overrides-in-global-classes',
+    name: 'CSS variable overrides for UI components must go in globalClasses.css',
+    severity: 'error',
+    description: 'CSS custom property overrides targeting @juspay/svelte-ui-components must be centralized in `static/style/globalClasses.css`, not inline <style> blocks.',
+    category: 'css-styling',
+    appliesTo: ['svelte', 'css'],
+    check(file, additions) {
+      const findings = [];
+      // Only flag in .svelte files with inline <style> blocks
+      if (!file.path.endsWith('.svelte')) return [];
+
+      for (const line of additions) {
+        // CSS var overrides that look like component token overrides
+        if (/--jp-|--breeze-|--ds-/.test(line.content) && /:\s*[^;{]+;/.test(line.content)) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🔴 **[CSS Centralization]** CSS variable override for design system token found in component `<style>` block. Must be in `static/style/globalClasses.css`.',
+            suggestion: 'Move this override to `static/style/globalClasses.css` and apply the class to the component wrapper. See BZ-1386 migration pattern.',
+            severity: 'error'
+          });
+        }
+      }
+      return findings;
+    }
+  },
+
+  {
+    id: 'lh-component-telemetry-logdata',
+    name: 'Interactive components should log events with logData',
+    severity: 'info',
+    description: 'User interactions in components (clicks, input changes, dropdown selects) should emit telemetry via logData from $services/client/telemetry/instrumentation.',
+    category: 'telemetry',
+    appliesTo: ['svelte', 'typescript'],
+    check(file, additions) {
+      const findings = [];
+      // Check if file adds event handlers but no logData calls
+      const hasEventHandlers = additions.some(l =>
+        /on:(click|change|input|select)\s*=/.test(l.content) ||
+        /dispatch\(/.test(l.content)
+      );
+      const hasLogData = additions.some(l => /logData\(/.test(l.content));
+
+      if (hasEventHandlers && !hasLogData && additions.length > 20) {
+        findings.push({
+          line: additions[0].lineNumber,
+          content: additions[0].content,
+          message: '🔵 **[Telemetry]** Component adds event handlers but no `logData` telemetry calls. Consider logging key interactions.',
+          suggestion: "Import and use:\n```typescript\nimport { logData } from '$services/client/telemetry/instrumentation';\nimport { SeverityNumber } from '@opentelemetry/api-logs';\n// then: logData(componentIdentifier, 'eventName', SeverityNumber.DEBUG, { ...payload });\n```",
+          severity: 'info'
+        });
+      }
+      return findings;
+    }
+  },
+];
+
+// ─────────────────────────────────────────────────
+// DATA FORMATTING RULES
+// (patterns from BZ-1653 analytics enhancement)
+// ─────────────────────────────────────────────────
+
+const dataFormattingRules = [
+  {
+    id: 'lh-use-formatNumberWithCommas',
+    name: 'Use formatNumberWithCommas for displaying raw numbers',
+    severity: 'warning',
+    description: 'Raw numeric values displayed without formatting should use `formatNumberWithCommas` from `$utils/client` to apply en-IN locale formatting.',
+    category: 'data-formatting',
+    appliesTo: ['svelte', 'typescript'],
+    check(file, additions) {
+      const findings = [];
+      for (const line of additions) {
+        // Template expressions rendering numbers without formatting: {someCount} or {value} (not in attributes)
+        if (/\{[a-z][a-zA-Z]*(Count|Total|Num|Amount|Value|Size|Length)\}/.test(line.content) &&
+            !/formatNumber|formatCurrency|toFixed|toLocaleString/.test(line.content) &&
+            !line.content.trim().startsWith('//')) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🟡 **[Formatting]** Raw numeric value rendered without formatting. Use `formatNumberWithCommas` from `$utils/client` for consistent en-IN locale display.',
+            suggestion: "Import and use:\n```typescript\nimport { formatNumberWithCommas } from '$utils/client';\n// then: {formatNumberWithCommas(someCount)}\n```",
+            severity: 'warning'
+          });
+        }
+      }
+      return findings.slice(0, 3);
+    }
+  },
+
+  {
+    id: 'lh-number-locale-en-IN',
+    name: 'Number formatting utilities must use en-IN locale',
+    severity: 'warning',
+    description: 'Any toLocaleString() or Intl.NumberFormat() calls for user-facing numbers must use `en-IN` locale to match Indian number formatting standards.',
+    category: 'data-formatting',
+    appliesTo: ['typescript', 'svelte'],
+    check(file, additions) {
+      const findings = [];
+      for (const line of additions) {
+        if (/toLocaleString\(/.test(line.content) && !/en-IN/.test(line.content) && !line.content.trim().startsWith('//')) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🟡 **[Formatting]** `toLocaleString()` called without `en-IN` locale. Use `en-IN` for consistent Indian number formatting.',
+            suggestion: "Use:\n```typescript\nvalue.toLocaleString('en-IN')\n// or: new Intl.NumberFormat('en-IN').format(value)\n```",
+            severity: 'warning'
+          });
+        }
+        if (/new Intl\.NumberFormat\(/.test(line.content) && !/en-IN/.test(line.content) && !line.content.trim().startsWith('//')) {
+          findings.push({
+            line: line.lineNumber,
+            content: line.content,
+            message: '🟡 **[Formatting]** `Intl.NumberFormat` without `en-IN` locale. Lighthouse uses Indian locale for all user-facing numbers.',
+            suggestion: "Use:\n```typescript\nnew Intl.NumberFormat('en-IN').format(value)\n```",
+            severity: 'warning'
+          });
+        }
+      }
+      return findings;
+    }
+  },
+];
+
+// ─────────────────────────────────────────────────
+// SESSION / STATE MANAGEMENT RULES
+// (patterns from BZ-1978 caching issues)
+// ─────────────────────────────────────────────────
+
+const sessionStateRules = [
+  {
+    id: 'lh-clear-provider-state-on-disconnect',
+    name: 'Clear provider-specific state when disconnecting a data source',
+    severity: 'warning',
+    description: 'When disconnecting a provider (e.g. Shopify), clear all provider-specific session fields and chat history to prevent stale state.',
+    category: 'session-state',
+    appliesTo: ['typescript'],
+    check(file, additions) {
+      const findings = [];
+      if (!file.path.includes('data-source') && !file.path.includes('disconnect')) return [];
+
+      const hasDisconnect = additions.some(l => /disconnect|removeConnected/.test(l.content));
+      const clearsState = additions.some(l => /clearHistory|updateShopify|updateAvailable/.test(l.content));
+
+      if (hasDisconnect && !clearsState) {
+        findings.push({
+          line: additions[0].lineNumber,
+          content: additions[0].content,
+          message: '🟡 **[Session State]** Provider disconnect detected without clearing provider-specific session state. Stale tool results can leak into new conversations.',
+          suggestion: 'After disconnecting, clear provider state and chat history:\n```typescript\nupdateShopifyConnectedShop(null);\nchatStore.clearHistory();\nawait updateIntegrations();\n```',
+          severity: 'warning'
+        });
+      }
+      return findings;
+    }
+  },
+
+  {
+    id: 'lh-session-integration-check',
+    name: 'Session instances must be evicted when platform integrations change',
+    severity: 'info',
+    description: 'When creating/updating AI session instances, detect platformIntegrations changes and evict stale sessions to ensure correct tool re-registration.',
+    category: 'session-state',
+    appliesTo: ['typescript'],
+    check(file, additions) {
+      const findings = [];
+      if (!file.path.includes('sessionInstance') && !file.path.includes('SessionInstance')) return [];
+
+      const updatesSession = additions.some(l => /sessionInstances\.set|updateSession/.test(l.content));
+      const checksIntegrations = additions.some(l => /platformIntegrations|integrationsChanged/.test(l.content));
+
+      if (updatesSession && !checksIntegrations) {
+        findings.push({
+          line: additions[0].lineNumber,
+          content: additions[0].content,
+          message: '🔵 **[Session State]** Session instance updated without checking for `platformIntegrations` changes. Stale tool registrations persist when users connect/disconnect data sources.',
+          suggestion: 'Before updating, check if integrations changed:\n```typescript\nconst integrationsChanged = currentIntegrations.some(i => !cachedIntegrations.includes(i));\nif (integrationsChanged) { sessionInstances.delete(conversationId); }\n```',
+          severity: 'info'
+        });
+      }
+      return findings;
+    }
+  },
+];
+
+// ─────────────────────────────────────────────────
 // COMBINE ALL RULES
 // ─────────────────────────────────────────────────
 
@@ -1121,6 +1389,9 @@ const rules = [
   ...securityQualityRules,
   ...productionGradeRules,
   ...importOrgRules,
+  ...inRepoComponentRules,
+  ...dataFormattingRules,
+  ...sessionStateRules,
 ];
 
 /**

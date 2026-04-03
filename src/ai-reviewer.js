@@ -88,11 +88,18 @@ STRICT INSTRUCTIONS:
       BASH_MAX_TIMEOUT_MS: "300000"
     };
 
-    const { stdout } = await execFileAsync(claudePath, ['-p', prompt], {
+    const procPromise = execFileAsync(claudePath, ['-p', prompt], {
       encoding: 'utf8',
       timeout: 300000, // 5 minutes (300s) timeout to align with large grid model
       env: claudeEnv
     });
+
+    // Close stdin immediately to prevent Claude CLI from hanging for 3s printing the 'no stdin data' warning
+    if (procPromise.child && procPromise.child.stdin) {
+      procPromise.child.stdin.end();
+    }
+
+    const { stdout } = await procPromise;
 
     const output = stdout;
 

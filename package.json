@@ -1,7 +1,7 @@
 {
   "name": "autoreview",
-  "version": "1.0.0",
-  "description": "Local git-based PR code reviewer — checkout, diff, analyze, report",
+  "version": "2.0.0",
+  "description": "Production-grade PR code reviewer — multi-VCS, multi-AI, real-time dashboard",
   "main": "src/cli.js",
   "bin": {
     "autoreview": "./src/cli.js"
@@ -16,15 +16,21 @@
     "code-review",
     "git",
     "bitbucket",
-    "linter",
-    "pr-review"
+    "github",
+    "gitlab",
+    "pr-review",
+    "ai"
   ],
   "author": "",
   "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "dependencies": {
     "chalk": "^4.1.2",
     "commander": "^11.1.0",
     "cors": "^2.8.6",
-    "express": "^5.2.1"
+    "dotenv": "^17.3.1",
+    "express": "^4.18.2"
   }
 }

@@ -29,6 +29,25 @@
       <span class="header-badge">Code Review Dashboard</span>
     </div>
     <div class="header-right">
+      <div class="provider-select-wrap">
+        <label class="provider-label" for="select-ai-provider">🤖 AI</label>
+        <div class="select-wrapper select-wrapper--sm">
+          <select id="select-ai-provider" title="Switch AI provider">
+            <option value="">Loading...</option>
+          </select>
+          <div class="select-icon">
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+        </div>
+        <div class="select-wrapper select-wrapper--sm" id="model-select-wrap" style="display:none">
+          <select id="select-ai-model" title="Switch model">
+            <option value="">Select model...</option>
+          </select>
+          <div class="select-icon">
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+        </div>
+      </div>
       <div class="stat-chip" id="stat-queued"><span class="stat-dot queued"></span><span id="count-queued">0</span> Queued</div>
       <div class="stat-chip" id="stat-running"><span class="stat-dot running"></span><span id="count-running">0</span> Running</div>
       <div class="stat-chip" id="stat-completed"><span class="stat-dot completed"></span><span id="count-completed">0</span> Done</div>
@@ -69,7 +88,7 @@
           <label for="input-base">Base Branch <span class="label-hint">(optional)</span></label>
           <input type="text" id="input-base" placeholder="auto-detect (main/master/develop)" autocomplete="off">
         </div>
-        
+
         <button class="btn-primary" id="btn-add">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
           Add to Queue

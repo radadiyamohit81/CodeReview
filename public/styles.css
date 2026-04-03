@@ -157,7 +157,43 @@ body {
 
 .header-right {
   display: flex;
+  align-items: center;
   gap: 16px;
+}
+
+/* ── Provider dropdown in header ── */
+.provider-select-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.provider-label {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.select-wrapper--sm select {
+  padding: 5px 28px 5px 10px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  min-width: 90px;
+  max-width: 240px;
+  border-radius: var(--radius-sm);
+  background: rgba(255,255,255,0.05);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+/* model dropdown is wider */
+#model-select-wrap select {
+  min-width: 180px;
+}
+
+.select-wrapper--sm .select-icon {
+  right: 8px;
 }
 
 .stat-chip {
