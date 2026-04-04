@@ -7,6 +7,17 @@ const SEVERITY_CONFIG = {
   error:   { emoji: '🔴', label: 'ERROR',   color: chalk.red.bold },
   warning: { emoji: '🟡', label: 'WARNING', color: chalk.yellow.bold },
   info:    { emoji: '🔵', label: 'INFO',    color: chalk.blue },
+  praise:  { emoji: '✅', label: 'PRAISE',  color: chalk.green.bold },
+};
+
+const PREFIX_EMOJI = {
+  blocker:    '🚫',
+  suggestion: '💡',
+  consider:   '🤔',
+  nit:        '🪄',
+  question:   '❓',
+  FYI:        'ℹ️',
+  praise:     '✨',
 };
 
 /**

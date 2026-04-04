@@ -67,6 +67,7 @@ async function reviewBranch({
         filePath: c.file || 'unknown',
         line: c.line || null,
         severity: c.severity || 'info',
+        prefix: c.prefix || null,
         category: c.category || 'maintainability',
         title: c.title || 'Review comment',
         content: c.comment || '',

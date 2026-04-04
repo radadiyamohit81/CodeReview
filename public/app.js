@@ -567,7 +567,19 @@
         var catBadge = c.category
           ? '<span style="font-size:.7em;opacity:.45;border:1px solid rgba(255,255,255,.08);padding:1px 5px;border-radius:3px;margin-left:4px">' + esc(c.category) + '</span>'
           : '';
-
+        // Prefix badge styling
+        var prefixColors = {
+          blocker:    { bg: 'rgba(239,68,68,.18)',    text: '#f87171' },
+          suggestion: { bg: 'rgba(251,191,36,.15)',   text: '#fbbf24' },
+          consider:   { bg: 'rgba(167,139,250,.15)',  text: '#c4b5fd' },
+          nit:        { bg: 'rgba(148,163,184,.12)',  text: '#94a3b8' },
+          question:   { bg: 'rgba(56,189,248,.15)',   text: '#38bdf8' },
+          FYI:        { bg: 'rgba(99,102,241,.15)',   text: '#818cf8' },
+          praise:     { bg: 'rgba(34,197,94,.15)',    text: '#4ade80' },
+        };
+        var px = c.prefix || (c.severity === 'error' ? 'blocker' : c.severity === 'praise' ? 'praise' : c.severity === 'warning' ? 'suggestion' : 'nit');
+        var pxStyle = prefixColors[px] || prefixColors.nit;
+        var prefixBadge = '<span style="font-size:.72em;font-weight:700;letter-spacing:.04em;text-transform:lowercase;background:' + pxStyle.bg + ';color:' + pxStyle.text + ';border-radius:4px;padding:2px 7px;font-family:var(--font-mono)">' + esc(px) + '</span>';
         html += '<div class="finding-item ai-comment-item' + (c.pushed ? ' pushed' : '') + '" data-file="' + esc(filePath) + '" style="display:flex;gap:12px;align-items:flex-start">';
 
         // Checkbox
@@ -582,7 +594,7 @@
         html += '<div style="flex:1;min-width:0">';
         // Header
         html += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">';
-        html += '<span>' + icon + '</span>';
+        html += prefixBadge;
         html += '<span style="font-weight:600;font-size:.88em;color:' + color + '">' + esc(c.title || c.severity) + '</span>';
         html += catBadge;
         if (c.line) {

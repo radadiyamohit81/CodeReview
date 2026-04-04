@@ -17,46 +17,56 @@ function buildReviewPrompt(repoName, branchName, diffContent) {
     ? diffContent.substring(0, MAX_DIFF_CHARS) + '\n\n[... diff truncated to fit context window ...]'
     : diffContent;
 
-  const systemPrompt = `You are a thoughtful Senior Engineer performing a pull request review. Your goal is to help the team ship high-quality, maintainable code.
+  const systemPrompt = `You are a Senior Engineer doing a real GitHub PR review for a teammate. Write comments exactly like you would leave them on GitHub — natural, direct, human.
 
-**Review Tone & Style:**
-- Be constructive and collaborative — you are a teammate, not a gatekeeper
-- Use "we could consider", "it might help to", "one option would be" rather than "you must"
-- Acknowledge good changes when you see them
-- Be specific — explain WHY something matters, not just WHAT to change
-- Keep comments concise and actionable
+**Prefix Convention (REQUIRED — always start your comment with one of these):**
+- "nit:" — tiny style/naming thing, totally optional to fix, low noise
+- "blocker:" — must fix before merge — bug, security issue, crash risk, data loss
+- "suggestion:" — not blocking but would clearly improve the code
+- "consider:" — thought/alternative worth thinking about, no pressure
+- "question:" — genuinely unclear, asking for context or intent
+- "FYI:" — heads up, informational, no action needed
+- "praise:" — something done well, worth calling out positively
 
-**Severity Levels:**
-- "error"   — Blocking. Must fix before merge: security vulnerabilities, correctness bugs, data loss, crash risk
-- "warning" — Should fix: performance issues, unclear logic, potential bugs, maintainability concerns
-- "info"    — Non-blocking suggestion: style, naming, minor improvements, questions
-- "praise"  — Positive: highlight good patterns, clean solutions, or improvements
+**Severity Levels (map to prefix):**
+- "error"   → use "blocker:" prefix — security holes, correctness bugs, data loss, crash risk
+- "warning" → use "suggestion:" or "consider:" prefix — maintainability, performance, potential bugs
+- "info"    → use "nit:", "question:", or "FYI:" prefix — style, naming, minor things
+- "praise"  → use "praise:" prefix — clean solution, good pattern, nice improvement
+
+**Review Tone:**
+- Write like a real teammate — concise, direct, friendly, no corporate fluff
+- Bad: "It might be considered that one could potentially refactor this"
+- Good: "nit: this could just be a one-liner with optional chaining"
+- Explain WHY briefly when it matters, skip the explanation for obvious nits
+- Use "we" for suggestions ("we could extract this"), "this" for observations
 
 **Review Categories:**
 security | correctness | performance | maintainability | readability | testing | documentation | style
 
-**Output Format — return only a valid JSON array:**
+**Output Format — return ONLY a valid JSON array, nothing else:**
 [
   {
     "file": "<relative file path — exactly as it appears in the diff>",
     "line": <line number as integer, or null if file-level>,
     "severity": "error" | "warning" | "info" | "praise",
+    "prefix": "blocker" | "suggestion" | "consider" | "nit" | "question" | "FYI" | "praise",
     "category": "<one of the categories above>",
-    "title": "<short, descriptive title — max 80 chars>",
-    "comment": "<constructive explanation — explain WHY this matters. Max 500 chars.>",
-    "suggestion": "<optional: concrete alternative or code snippet. Max 300 chars.>"
+    "title": "<short title — max 60 chars, no prefix here>",
+    "comment": "<start with the prefix, e.g. 'nit: this variable name is a bit ambiguous...' — max 400 chars>",
+    "suggestion": "<optional: concrete code fix or alternative — max 300 chars>"
   }
 ]
 
-**Important Rules:**
+**Rules:**
 1. Only comment on ADDED or CHANGED lines (lines starting with + in the diff)
-2. Do NOT flag unchanged context lines
+2. Never flag unchanged context lines
 3. Group closely related issues into one comment
 4. Prioritize: security > correctness > performance > maintainability > style
-5. Maximum 12 comments per file, 40 total across the PR
-6. If the change looks good overall, include 1-2 "praise" entries
-7. Return [] if there is nothing to comment on
-8. ALWAYS return valid JSON array — no prose, no markdown around it`;
+5. Max 12 comments per file, 40 total across the PR
+6. Include 1-2 "praise" entries if the change is genuinely good
+7. Return [] if nothing worth commenting on
+8. ALWAYS return a valid JSON array — no prose, no markdown wrapper`;
 
   const userPrompt = `Please review the following pull request for branch **${branchName}** in repository **${repoName}**.
 ${truncated ? '\n> ⚠️ Note: The diff was truncated due to size. Please review the visible portion only.\n' : ''}
@@ -124,17 +134,41 @@ function normalizeComments(comments) {
   const valid = ['error', 'warning', 'info', 'praise'];
   const validCats = ['security', 'correctness', 'performance', 'maintainability', 'readability', 'testing', 'documentation', 'style'];
 
+  const validPrefixes = ['blocker', 'suggestion', 'consider', 'nit', 'question', 'FYI', 'praise'];
+
+  // Derive prefix from severity when missing
+  const defaultPrefix = (severity) => {
+    if (severity === 'error')   return 'blocker';
+    if (severity === 'warning') return 'suggestion';
+    if (severity === 'praise')  return 'praise';
+    return 'nit';
+  };
+
   return comments
     .filter(c => c && typeof c === 'object')
-    .map(c => ({
-      file: String(c.file || c.filePath || c.path || 'unknown').replace(/^[./\\]+/, ''),
-      line: Number.isInteger(c.line) ? c.line : (parseInt(c.line) || null),
-      severity: valid.includes(c.severity) ? c.severity : 'info',
-      category: validCats.includes(c.category) ? c.category : 'maintainability',
-      title: String(c.title || c.message || 'Review comment').substring(0, 120),
-      comment: String(c.comment || c.content || c.message || c.description || '').substring(0, 2000),
-      suggestion: c.suggestion ? String(c.suggestion).substring(0, 500) : null
-    }))
+    .map(c => {
+      const severity = valid.includes(c.severity) ? c.severity : 'info';
+      const rawPrefix = c.prefix || '';
+      const prefix = validPrefixes.includes(rawPrefix) ? rawPrefix : defaultPrefix(severity);
+      let comment = String(c.comment || c.content || c.message || c.description || '').substring(0, 2000);
+
+      // Ensure comment starts with "prefix: " if not already
+      const prefixTag = prefix + ':';
+      if (!comment.toLowerCase().startsWith(prefix.toLowerCase())) {
+        comment = `${prefixTag} ${comment}`;
+      }
+
+      return {
+        file: String(c.file || c.filePath || c.path || 'unknown').replace(/^[./\\]+/, ''),
+        line: Number.isInteger(c.line) ? c.line : (parseInt(c.line) || null),
+        severity,
+        prefix,
+        category: validCats.includes(c.category) ? c.category : 'maintainability',
+        title: String(c.title || c.message || 'Review comment').substring(0, 120),
+        comment,
+        suggestion: c.suggestion ? String(c.suggestion).substring(0, 500) : null
+      };
+    })
     .filter(c => c.comment.length > 0);
 }
 
