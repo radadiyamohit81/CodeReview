@@ -136,4 +136,44 @@ async function postSummaryComment(owner, repo, prId, content, providerConfig) {
   }
 }
 
-module.exports = { detectRepoInfo, getPRForBranch, postInlineComment, postSummaryComment };
+/**
+ * Get the CI build status for a specific commit SHA.
+ * Uses GitHub Check Runs API.
+ * @returns {{ state: 'success'|'failed'|'running'|'pending', name: string, url: string }|null}
+ */
+async function getBuildStatus(owner, repo, _branch, headSha, providerConfig) {
+  let token;
+  try { token = getToken(providerConfig); } catch (_) { return null; }
+  const base = apiBase(providerConfig);
+  const url = `${base}/repos/${owner}/${repo}/commits/${headSha}/check-runs?per_page=20`;
+
+  const response = await fetch(url, { headers: githubHeaders(token) });
+  if (!response.ok) return null;
+
+  const data = await response.json();
+  const runs = data.check_runs || [];
+  if (runs.length === 0) {
+    // Fall back to commit statuses (older CI integrations)
+    const statusUrl = `${base}/repos/${owner}/${repo}/commits/${headSha}/status`;
+    const statusResp = await fetch(statusUrl, { headers: githubHeaders(token) });
+    if (!statusResp.ok) return null;
+    const statusData = await statusResp.json();
+    if (!statusData.state) return null;
+    // GitHub combined state: success | failure | error | pending
+    const stateMap = { success: 'success', failure: 'failed', error: 'failed', pending: 'pending' };
+    return { state: stateMap[statusData.state] || null, name: 'Status checks', url: statusData.commit_url };
+  }
+
+  const failed  = runs.filter(r => r.conclusion === 'failure' || r.conclusion === 'timed_out' || r.conclusion === 'cancelled');
+  const running = runs.filter(r => r.status === 'in_progress' || r.status === 'queued');
+
+  if (failed.length > 0) {
+    return { state: 'failed', name: failed.map(r => r.name).join(', '), url: failed[0].html_url };
+  }
+  if (running.length > 0) {
+    return { state: 'running', name: running.map(r => r.name).join(', '), url: running[0].html_url };
+  }
+  return { state: 'success', name: runs.map(r => r.name).slice(0, 3).join(', ') };
+}
+
+module.exports = { detectRepoInfo, getPRForBranch, postInlineComment, postSummaryComment, getBuildStatus };

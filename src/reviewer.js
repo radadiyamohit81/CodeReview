@@ -3,16 +3,18 @@
 const gitOps = require('./git-ops');
 const { parseDiff } = require('./diff-parser');
 const { getAIProvider } = require('./ai');
+const { getVCSProvider } = require('./vcs');
+const { runPreflightChecks } = require('./preflight');
 
 /**
  * Review a PR branch end-to-end.
- * Steps: 0=init, 1=fetch, 2=checkout, 3=diff, 4=ai-prep, 5=ai-review, 6=done
+ * Steps: 0=init, 1=fetch, 2=checkout, 3=diff, 4=pre-flight, 5=ai-prep, 6=ai-review, 7=done
  */
 async function reviewBranch({
   repoPath, repoName, branch, baseBranch, config,
   onProgress = () => {}, isCancelled = () => false
 }) {
-  const TOTAL = 6;
+  const TOTAL = 7;
   let originalBranch = null;
   let didStash = false;
 
@@ -51,17 +53,40 @@ async function reviewBranch({
     }
     checkCancel();
 
-    step('Preparing AI review engine...', 4); checkCancel();
+    step('Running pre-flight checks...', 4); checkCancel();
+    let vcs = null;
+    let repoInfo = null;
+    try {
+      vcs = getVCSProvider(config, repoPath);
+      repoInfo = vcs.provider.detectRepoInfo(repoPath, vcs.config);
+    } catch (vcsErr) {
+      console.log('  [VCS] Detection skipped: ' + vcsErr.message.split('\n')[0]);
+    }
+
+    const { sha: headSha } = gitOps.getHeadCommit(repoPath);
+    const preflightComments = await runPreflightChecks({
+      parsed, changedFiles, repoPath, baseBranch, repoInfo, branch, headSha, vcs
+    });
+    const conflictCount = preflightComments.filter(c => c.prefix === 'blocker').length;
+    console.log('  Pre-flight: ' + preflightComments.length + ' finding(s)' + (conflictCount ? ' (' + conflictCount + ' blocker)' : ''));
+    checkCancel();
+
+    step('Preparing AI review engine...', 5); checkCancel();
     const ai = getAIProvider(config);
     console.log('  AI provider: ' + ai.name);
 
-    step('Running AI review via ' + ai.name + ' — may take 1-3 min...', 5); checkCancel();
+    step('Running AI review via ' + ai.name + ' — may take 1-3 min...', 6); checkCancel();
 
     let aiComments = [];
     try {
       const raw = await ai.provider.reviewCode({
         repoName, branchName: branch, diffContent: rawDiff, providerConfig: ai.config, repoPath
       });
+
+      // Build a quick lookup: filePath -> parsed file object
+      const fileMap = {};
+      for (const f of parsed.files) fileMap[f.path] = f;
+
       aiComments = raw.map(c => ({
         id: uid(),
         filePath: c.file || 'unknown',
@@ -72,6 +97,7 @@ async function reviewBranch({
         title: c.title || 'Review comment',
         content: c.comment || '',
         suggestion: c.suggestion || null,
+        diffContext: buildDiffContext(fileMap[c.file] || null, c.line || null),
         pushed: false
       }));
       console.log('  ' + aiComments.length + ' AI comment(s) via ' + ai.name);
@@ -81,8 +107,26 @@ async function reviewBranch({
     }
     checkCancel();
 
+    // Merge pre-flight findings first so they appear at the top
+    const allComments = [
+      ...preflightComments.map(c => ({
+        id: uid(),
+        filePath: c.filePath,
+        line: c.line,
+        severity: c.severity,
+        prefix: c.prefix,
+        category: c.category,
+        title: c.title,
+        content: c.content,
+        suggestion: c.suggestion || null,
+        diffContext: null,
+        pushed: false
+      })),
+      ...aiComments
+    ];
+
     step('Finalizing results...', TOTAL);
-    return buildResult({ repoName, branch, baseBranch, changedFiles, commitLog, parsed, aiComments, aiProvider: ai.name });
+    return buildResult({ repoName, branch, baseBranch, changedFiles, commitLog, parsed, aiComments: allComments, aiProvider: ai.name });
 
   } finally {
     if (originalBranch) {
@@ -107,5 +151,56 @@ function buildResult({ repoName, branch, baseBranch, changedFiles, commitLog, pa
 }
 
 function uid() { return Date.now().toString(36) + Math.random().toString(36).substring(2, 9); }
+
+/**
+ * Extract ~9 lines of diff context around a comment's target line.
+ * Returns null when no match is found.
+ *
+ * @param {object|null} file   - Parsed file object from parseDiff
+ * @param {number|null} targetLine
+ * @returns {Array|null}
+ */
+function buildDiffContext(file, targetLine) {
+  if (!file || !targetLine || !file.hunks || file.hunks.length === 0) return null;
+
+  for (let h = 0; h < file.hunks.length; h++) {
+    const hunk = file.hunks[h];
+    let newLine = hunk.newStart;
+    let oldLine = hunk.oldStart;
+    const numbered = [];
+
+    for (let l = 0; l < hunk.lines.length; l++) {
+      const hl = hunk.lines[l];
+      if (hl.type === 'add') {
+        numbered.push({ type: 'add', lineNumber: newLine, content: hl.content });
+        newLine++;
+      } else if (hl.type === 'del') {
+        numbered.push({ type: 'del', lineNumber: oldLine, content: hl.content });
+        oldLine++;
+      } else {
+        numbered.push({ type: 'context', lineNumber: newLine, content: hl.content });
+        newLine++; oldLine++;
+      }
+    }
+
+    // Check if this hunk is near the target line
+    const covers = numbered.some(function (l) { return Math.abs(l.lineNumber - targetLine) <= 6; });
+    if (!covers) continue;
+
+    // Find closest line to target
+    let bestIdx = 0;
+    let minDist = Infinity;
+    for (let k = 0; k < numbered.length; k++) {
+      const d = Math.abs(numbered[k].lineNumber - targetLine);
+      if (d < minDist) { minDist = d; bestIdx = k; }
+    }
+
+    const start = Math.max(0, bestIdx - 4);
+    const end   = Math.min(numbered.length - 1, bestIdx + 4);
+    return numbered.slice(start, end + 1);
+  }
+
+  return null;
+}
 
 module.exports = { reviewBranch };

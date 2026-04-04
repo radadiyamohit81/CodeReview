@@ -144,7 +144,7 @@
       },
       "minimax": {
         "description": "MiniMax free open model",
-        "apiUrl": "https://api.minimax.chat/v1",
+        "apiUrl": "https://api.minimax.io/v1",
         "tokenEnvVar": "MINIMAX_API_KEY",
         "model": "MiniMax-Text-01",
         "timeout": 300000,

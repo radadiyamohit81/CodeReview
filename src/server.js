@@ -11,6 +11,7 @@ const { getVCSProvider } = require('./vcs');
 const { getRepoPath } = require('./git-ops');
 const { loadRepoRules, listRepoRules } = require('./repo-rules');
 const { listRules } = require('./rules');
+const history = require('./history');
 
 const app = express();
 app.use(express.json());
@@ -478,6 +479,7 @@ async function processQueue() {
       next.progress = 'Done - ' + commentCount + ' AI comment(s) via ' + provider;
       emitProgress(next);
       emitDone(next);
+      try { history.saveReview(results, next); } catch (he) { console.warn('[History] Save failed:', he.message); }
     }
   } catch (err) {
     if (err.cancelled || token.cancelled) {
@@ -503,6 +505,18 @@ async function processQueue() {
     setTimeout(processQueue, 100);
   }
 }
+
+// --------------- History endpoints ---------------
+
+app.get('/api/history', function (req, res) {
+  res.json(history.listAllReviews());
+});
+
+app.get('/api/history/review/:id', function (req, res) {
+  var record = history.loadReview(req.params.id);
+  if (!record) return res.status(404).json({ error: 'Review not found' });
+  res.json(record);
+});
 
 // --------------- Start server ---------------
 

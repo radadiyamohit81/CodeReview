@@ -7,6 +7,7 @@
   var selectedJobId = null;
   var appConfig = { aiProvider: 'copilot', vcsProvider: 'auto' };
   var sseConnections = {}; // jobId -> EventSource
+  var currentTab = 'queue'; // 'queue' | 'history'
 
   // --------------- DOM refs ---------------
   function $(sel) { return document.querySelector(sel); }
@@ -29,8 +30,41 @@
   var selectModel    = $('#select-ai-model');
   var modelWrap      = $('#model-select-wrap');
 
+  // History tab elements
+  var tabQueue       = $('#tab-queue');
+  var tabHistory     = $('#tab-history');
+  var addForm        = $('#add-form');
+  var historyPanel   = $('#history-panel');
+  var historyList    = $('#history-list');
+  var historyEmpty   = $('#history-empty');
+  var btnClearDoneEl = $('#btn-clear-done');
+
   // Track per-provider model lists from the last /api/providers response
   var providerMeta = {}; // { id -> { models[], currentModel } }
+
+  // --------------- Tab switching ---------------
+  tabQueue.addEventListener('click', function () { switchTab('queue'); });
+  tabHistory.addEventListener('click', function () { switchTab('history'); });
+
+  function switchTab(tab) {
+    currentTab = tab;
+    if (tab === 'queue') {
+      tabQueue.classList.add('active');
+      tabHistory.classList.remove('active');
+      addForm.style.display = '';
+      $('#queue-list').style.display = '';
+      historyPanel.style.display = 'none';
+      btnClearDoneEl.style.display = '';
+    } else {
+      tabHistory.classList.add('active');
+      tabQueue.classList.remove('active');
+      addForm.style.display = 'none';
+      $('#queue-list').style.display = 'none';
+      historyPanel.style.display = 'flex';
+      btnClearDoneEl.style.display = 'none';
+      loadHistory();
+    }
+  }
 
   // --------------- API helper ---------------
   function api(method, endpoint, body) {
@@ -609,6 +643,29 @@
           html += '\uD83D\uDCA1 <strong>Suggestion:</strong> ' + fmt(c.suggestion);
           html += '</div>';
         }
+        // Inline diff context
+        if (c.diffContext && c.diffContext.length > 0) {
+          var diffId = 'diff-' + c.id;
+          html += '<div style="margin-top:10px">';
+          html += '<button class="btn-sm" style="font-size:.74em;padding:2px 8px;opacity:.65" onclick="event.stopPropagation();var el=document.getElementById(\'' + diffId + '\');el.style.display=el.style.display===\'none\'?\'\':\'none\'">';
+          html += '&#60;/&#62; Show diff context</button>';
+          html += '<div id="' + diffId + '" style="display:none;margin-top:6px;border-radius:6px;overflow:hidden;border:1px solid rgba(255,255,255,.08)">';
+          html += '<div style="background:rgba(0,0,0,.35);padding:4px 10px;font-size:.7em;font-family:var(--font-mono);opacity:.5">' + esc(c.filePath) + (c.line ? ':' + c.line : '') + '</div>';
+          html += '<pre style="margin:0;overflow-x:auto;font-family:var(--font-mono);font-size:.8em;line-height:1.55">';
+          c.diffContext.forEach(function (dl) {
+            var bg = dl.type === 'add' ? 'rgba(34,197,94,.12)' : dl.type === 'del' ? 'rgba(239,68,68,.12)' : 'transparent';
+            var col = dl.type === 'add' ? '#4ade80' : dl.type === 'del' ? '#f87171' : 'rgba(255,255,255,.55)';
+            var prefix = dl.type === 'add' ? '+' : dl.type === 'del' ? '-' : ' ';
+            var ln = dl.lineNumber ? String(dl.lineNumber).padStart(4, ' ') : '    ';
+            html += '<div style="background:' + bg + ';color:' + col + ';padding:1px 10px;white-space:pre">' +
+              '<span style="opacity:.4;user-select:none;font-size:.9em">' + ln + ' ' + prefix + ' </span>' +
+              esc(dl.content || '') +
+              '</div>';
+          });
+          html += '</pre>';
+          html += '</div>';
+          html += '</div>';
+        }
         html += '</div>';
 
         // Push button
@@ -744,6 +801,77 @@
 
     return lines.join('\n');
   }
+
+  // --------------- History ---------------
+
+  function loadHistory() {
+    historyList.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:.85em">Loading…</div>';
+    historyEmpty.style.display = 'none';
+    api('GET', '/history').then(function (reviews) {
+      if (!reviews || reviews.length === 0) {
+        historyList.innerHTML = '';
+        historyEmpty.style.display = 'flex';
+        return;
+      }
+      historyEmpty.style.display = 'none';
+
+      // Group by repo
+      var byRepo = {};
+      reviews.forEach(function (r) {
+        if (!byRepo[r.repo]) byRepo[r.repo] = [];
+        byRepo[r.repo].push(r);
+      });
+
+      var html = '';
+      Object.keys(byRepo).forEach(function (repo) {
+        html += '<div style="margin-bottom:4px">';
+        html += '<div style="padding:8px 14px 4px;font-size:.75em;font-weight:600;letter-spacing:.06em;text-transform:uppercase;opacity:.45;color:var(--text-muted)">' + esc(repo) + '</div>';
+        byRepo[repo].forEach(function (r) {
+          var date = r.savedAt ? new Date(r.savedAt).toLocaleString() : '—';
+          var stats = r.stats ? ('+' + r.stats.totalAdditions + ' -' + r.stats.totalDeletions) : '';
+          html += '<div class="history-item" onclick="window.__openHistoryReview(\'' + encodeURIComponent(r.id) + '\')" title="' + esc(r.branch) + '">';
+          html += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">';
+          html += '<span style="font-weight:600;font-size:.88em;font-family:var(--font-mono)">' + esc(r.branch) + '</span>';
+          if (r.aiProvider) html += '<span style="font-size:.72em;opacity:.5;border:1px solid rgba(255,255,255,.1);padding:1px 5px;border-radius:3px">' + esc(r.aiProvider) + '</span>';
+          html += '</div>';
+          html += '<div style="display:flex;align-items:center;gap:10px;margin-top:4px;flex-wrap:wrap">';
+          html += '<span style="font-size:.75em;opacity:.5">' + esc(date) + '</span>';
+          if (stats) html += '<span style="font-size:.75em;opacity:.5">' + esc(stats) + '</span>';
+          if (r.commentCount) html += '<span style="font-size:.75em;color:var(--color-info)">🤖 ' + r.commentCount + ' comments</span>';
+          html += '</div>';
+          html += '</div>';
+        });
+        html += '</div>';
+      });
+
+      historyList.innerHTML = html;
+    }).catch(function (err) {
+      historyList.innerHTML = '<div style="padding:20px;text-align:center;color:var(--color-error);font-size:.85em">Could not load history: ' + esc(err.message) + '</div>';
+    });
+  }
+
+  window.__openHistoryReview = function (encodedId) {
+    var id = decodeURIComponent(encodedId);
+    api('GET', '/history/review/' + encodeURIComponent(id)).then(function (record) {
+      if (!record || !record.results) {
+        toast('History record has no results', 'error');
+        return;
+      }
+      // Render the results using the same showResults function
+      // Fake a job object that showResults expects
+      var fakeJob = {
+        id: 'h:' + id,
+        repo: record.repo,
+        branch: record.branch,
+        results: record.results
+      };
+      showResults(fakeJob);
+      // Update title to indicate this is a historical review
+      resultsTitle.textContent = '🕑 ' + record.repo + ' / ' + record.branch;
+    }).catch(function (err) {
+      toast('Could not load review: ' + err.message, 'error');
+    });
+  };
 
   // --------------- Init ---------------
   loadAppConfig();

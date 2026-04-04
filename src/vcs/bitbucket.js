@@ -149,4 +149,60 @@ async function postSummaryComment(owner, repo, prId, content, providerConfig) {
   }
 }
 
-module.exports = { detectRepoInfo, getPRForBranch, postInlineComment, postSummaryComment };
+/**
+ * Get the CI build status for a commit.
+ *
+ * Bitbucket Server (self-hosted):
+ *   GET {baseUrl}/rest/build-status/1.0/commits/{sha}
+ *   Response: { values: [ { state: 'SUCCESSFUL'|'FAILED'|'INPROGRESS', key, name, url } ] }
+ *
+ * Bitbucket Cloud:
+ *   GET https://api.bitbucket.org/2.0/repositories/{owner}/{repo}/commit/{sha}/statuses
+ *   Response: { values: [ { state: 'SUCCESSFUL'|'FAILED'|'INPROGRESS'|'STOPPED', key, name, url } ] }
+ *
+ * @returns {{ state: 'success'|'failed'|'running'|'pending', name: string, url: string }|null}
+ */
+async function getBuildStatus(owner, repo, _branch, headSha, providerConfig) {
+  let token;
+  try { token = getToken(providerConfig); } catch (_) { return null; }
+  if (!headSha) return null;
+
+  const type    = providerConfig.type || 'server';
+  const baseUrl = (providerConfig.baseUrl || 'https://bitbucket.juspay.net').replace(/\/$/, '');
+
+  let url;
+  if (type === 'cloud') {
+    // Bitbucket Cloud: owner must be lower-case
+    url = `https://api.bitbucket.org/2.0/repositories/${owner.toLowerCase()}/${repo}/commit/${headSha}/statuses`;
+  } else {
+    // Bitbucket Server: project key + repo not needed, SHA is global
+    url = `${baseUrl}/rest/build-status/1.0/commits/${headSha}`;
+  }
+
+  const response = await fetch(url, {
+    headers: {
+      'Authorization': 'Bearer ' + token,
+      'Accept': 'application/json'
+    }
+  });
+
+  if (!response.ok) {
+    // Surface the error so preflight can log it
+    throw new Error(`Bitbucket build-status API returned ${response.status} ${response.statusText} for ${url}`);
+  }
+
+  const data = await response.json();
+  const statuses = (data.values || []).filter(function (s) { return s.state; });
+  if (statuses.length === 0) return null;
+
+  // Normalise Bitbucket states → internal states
+  // SUCCESSFUL → success, FAILED|STOPPED → failed, INPROGRESS → running
+  const failed  = statuses.find(function (s) { return s.state === 'FAILED'     || s.state === 'STOPPED'; });
+  const running = statuses.find(function (s) { return s.state === 'INPROGRESS' || s.state === 'PENDING'; });
+
+  if (failed)  return { state: 'failed',  name: failed.name  || failed.key,  url: failed.url  || null };
+  if (running) return { state: 'running', name: running.name || running.key, url: running.url || null };
+  return { state: 'success', name: statuses.map(function (s) { return s.name || s.key; }).slice(0, 3).join(', ') };
+}
+
+module.exports = { detectRepoInfo, getPRForBranch, postInlineComment, postSummaryComment, getBuildStatus };

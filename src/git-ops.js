@@ -231,6 +231,66 @@ function getFileContent(repoPath, filePath) {
   });
 }
 
+/**
+ * Get the HEAD commit SHA and message.
+ * @returns {{ sha: string, message: string }}
+ */
+function getHeadCommit(repoPath) {
+  const sha = gitExec(repoPath, 'rev-parse HEAD', { silent: true, allowFailure: true });
+  const msg = gitExec(repoPath, 'log --format=%s -1', { silent: true, allowFailure: true });
+  return { sha: (sha || '').trim(), message: (msg || '').trim() };
+}
+
+/**
+ * Simulate a merge of origin/<baseBranch> into HEAD without touching the working tree.
+ * Uses `git merge-tree` which is pure read-only.
+ *
+ * @param {string} repoPath
+ * @param {string} baseBranch  e.g. 'beta' or 'main'
+ * @returns {{ hasConflicts: boolean, conflictFiles: string[] }}
+ */
+function getMergeability(repoPath, baseBranch) {
+  try {
+    // Find the common ancestor
+    const mergeBase = gitExec(repoPath,
+      `merge-base HEAD origin/${baseBranch}`,
+      { silent: true, allowFailure: true }
+    ).trim();
+
+    if (!mergeBase) return { hasConflicts: false, conflictFiles: [] };
+
+    // Simulate the merge tree (read-only, no working tree changes)
+    const output = gitExec(repoPath,
+      `merge-tree ${mergeBase} HEAD origin/${baseBranch}`,
+      { silent: true, allowFailure: true }
+    );
+
+    if (!output || !output.trim()) return { hasConflicts: false, conflictFiles: [] };
+
+    // If any conflict markers appear in the output, there are conflicts
+    const hasConflicts = /^<{7} |^>{7} |^={7}$|changed in both/m.test(output);
+
+    if (!hasConflicts) return { hasConflicts: false, conflictFiles: [] };
+
+    // Extract conflicting file paths from merge-tree output
+    // Lines like: "added in both" / "deleted in ours" / "content conflict"
+    const conflictFiles = [];
+    const lines = output.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      // merge-tree prints file paths after the mode/conflict type lines
+      const m = lines[i].match(/^([0-9]+) [0-9a-f]{40} [0-9]\t(.+)$/);
+      if (m) {
+        const fp = m[2].trim();
+        if (!conflictFiles.includes(fp)) conflictFiles.push(fp);
+      }
+    }
+
+    return { hasConflicts: true, conflictFiles };
+  } catch (_) {
+    return { hasConflicts: false, conflictFiles: [] };
+  }
+}
+
 module.exports = {
   gitExec,
   validateRepo,
@@ -245,5 +305,7 @@ module.exports = {
   getChangedFiles,
   getDiffStats,
   getCommitLog,
-  getFileContent
+  getFileContent,
+  getHeadCommit,
+  getMergeability
 };

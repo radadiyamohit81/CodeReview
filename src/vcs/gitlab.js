@@ -150,4 +150,33 @@ async function postSummaryComment(owner, repo, prId, content, providerConfig) {
   }
 }
 
-module.exports = { detectRepoInfo, getPRForBranch, postInlineComment, postSummaryComment };
+/**
+ * Get the CI pipeline status for a commit from GitLab CI.
+ * @returns {{ state: 'success'|'failed'|'running'|'pending', name: string, url: string }|null}
+ */
+async function getBuildStatus(owner, repo, branch, headSha, providerConfig) {
+  let token;
+  try { token = getToken(providerConfig); } catch (_) { return null; }
+  const base = apiBase(providerConfig);
+  const projectId = encodeProjectPath(owner, repo);
+
+  // Use commit statuses API
+  const url = `${base}/projects/${projectId}/commits/${headSha}/statuses?per_page=20`;
+  const response = await fetch(url, {
+    headers: { 'PRIVATE-TOKEN': token, 'Content-Type': 'application/json' }
+  });
+  if (!response.ok) return null;
+
+  const statuses = await response.json();
+  if (!Array.isArray(statuses) || statuses.length === 0) return null;
+
+  // GitLab states: pending, running, success, failed, canceled
+  const failed  = statuses.find(function (s) { return s.status === 'failed'; });
+  const running = statuses.find(function (s) { return s.status === 'running' || s.status === 'pending'; });
+
+  if (failed)  return { state: 'failed',  name: failed.name,  url: failed.target_url  };
+  if (running) return { state: 'running', name: running.name, url: running.target_url };
+  return { state: 'success', name: statuses.slice(0, 3).map(function (s) { return s.name; }).join(', ') };
+}
+
+module.exports = { detectRepoInfo, getPRForBranch, postInlineComment, postSummaryComment, getBuildStatus };

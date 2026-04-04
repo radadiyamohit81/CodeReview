@@ -250,7 +250,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 20px;
+  padding: 12px 20px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
@@ -260,6 +260,54 @@ body {
   font-weight: 600;
   color: var(--text-primary);
   letter-spacing: -0.01em;
+}
+
+/* Queue / History tab toggles */
+.panel-tabs {
+  display: flex;
+  gap: 4px;
+  background: rgba(255,255,255,.05);
+  border-radius: 8px;
+  padding: 3px;
+}
+
+.panel-tab {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: .8rem;
+  font-weight: 500;
+  padding: 5px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+
+.panel-tab:hover {
+  color: var(--text-primary);
+  background: rgba(255,255,255,.07);
+}
+
+.panel-tab.active {
+  background: rgba(129,140,248,.2);
+  color: #a5b4fc;
+  font-weight: 600;
+}
+
+/* History list items */
+.history-item {
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: background .15s;
+}
+
+.history-item:hover {
+  background: rgba(255,255,255,.04);
+}
+
+.history-item:last-child {
+  border-bottom: none;
 }
 
 .btn-icon {
